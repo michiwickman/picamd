@@ -101,7 +101,7 @@ final class AIClientTests: XCTestCase {
           "content": [
             { "type": "text", "text": "Hi from Claude." }
           ],
-          "model": "claude-sonnet-5-5"
+          "model": "claude-sonnet-5-6"
         }
         """.data(using: .utf8)!
         let result = try AIAPIFormat.anthropic.parseResponseText(json)
@@ -233,7 +233,7 @@ final class AIRequestBuilderTests: XCTestCase {
         let req = AICompletionRequest(
             userPrompt: "hello",
             systemPrompt: "be concise",
-            model: "claude-sonnet-5-5"
+            model: "claude-sonnet-5-6"
         )
         let urlReq = try AIRequestBuilder.build(
             format: .anthropic,
@@ -248,7 +248,7 @@ final class AIRequestBuilderTests: XCTestCase {
 
         let body = try XCTUnwrap(urlReq.httpBody)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
-        XCTAssertEqual(json["model"] as? String, "claude-sonnet-5-5")
+        XCTAssertEqual(json["model"] as? String, "claude-sonnet-5-6")
         XCTAssertEqual(json["system"] as? String, "be concise")
         let messages = try XCTUnwrap(json["messages"] as? [[String: String]])
         XCTAssertEqual(messages.count, 1)
@@ -258,7 +258,7 @@ final class AIRequestBuilderTests: XCTestCase {
 
     func testAnthropicMissingKeyThrows() {
         let url = URL(string: "https://api.anthropic.com/v1")!
-        let req = AICompletionRequest(userPrompt: "x", model: "claude-sonnet-5-5")
+        let req = AICompletionRequest(userPrompt: "x", model: "claude-sonnet-5-6")
         XCTAssertThrowsError(try AIRequestBuilder.build(
             format: .anthropic,
             endpoint: url,
@@ -389,7 +389,7 @@ final class AIRequestShapeForCurrentModelsTests: XCTestCase {
         // Sonnet 5.5 and OpenAI's reasoning models answer `temperature`
         // with a 400.
         let bodies = [
-            try body(.anthropic, "https://api.anthropic.com/v1", model: "claude-sonnet-5-5"),
+            try body(.anthropic, "https://api.anthropic.com/v1", model: "claude-sonnet-5-6"),
             try body(.openAI, "https://api.openai.com/v1", model: "gpt-6-luna"),
             try body(.openAICompatible, "http://box:11434/v1", model: "llama3.3"),
         ]
@@ -401,7 +401,7 @@ final class AIRequestShapeForCurrentModelsTests: XCTestCase {
     }
 
     func testAnthropicBodyHasNoThinkingEffortOrFallbacks() throws {
-        let json = try body(.anthropic, "https://api.anthropic.com/v1", model: "claude-sonnet-5-5")
+        let json = try body(.anthropic, "https://api.anthropic.com/v1", model: "claude-sonnet-5-6")
         XCTAssertEqual(Set(json.keys), ["model", "max_tokens", "messages", "system"])
     }
 
@@ -445,7 +445,7 @@ final class AIRequestShapeForCurrentModelsTests: XCTestCase {
     }
 
     func testCurrentDefaultModels() {
-        XCTAssertEqual(AIProvider.anthropic.defaultModel, "claude-sonnet-5-5")
+        XCTAssertEqual(AIProvider.anthropic.defaultModel, "claude-sonnet-5-6")
         XCTAssertEqual(AIProvider.openai.defaultModel, "gpt-6-luna")
         XCTAssertFalse(AIProvider.appleIntelligence.requiresAPIKey)
         XCTAssertNil(AIProvider.appleIntelligence.apiFormat)

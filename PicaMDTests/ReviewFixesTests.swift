@@ -168,7 +168,7 @@ final class AIReviewFixesTests: XCTestCase {
         }
         XCTAssertEqual(try maxTokens("claude-3-haiku-20240307"), 4096)
         XCTAssertEqual(try maxTokens("claude-3-5-sonnet-latest"), 4096)
-        XCTAssertEqual(try maxTokens("claude-sonnet-5-5"), AICompletionRequest.defaultMaxTokens)
+        XCTAssertEqual(try maxTokens("claude-sonnet-5-6"), AICompletionRequest.defaultMaxTokens)
     }
 
     func testAnthropicOutputCapLeavesRoomForThinking() throws {

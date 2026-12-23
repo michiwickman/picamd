@@ -75,7 +75,7 @@ final class AIProviderMigrationTests: XCTestCase {
         XCTAssertTrue(cfg.enabled)
         XCTAssertEqual(cfg.defaultProvider, .anthropic)
         XCTAssertTrue(cfg.customProviders.isEmpty, "the unused Local entry is dropped silently")
-        XCTAssertEqual(cfg.model(for: .anthropic), "claude-sonnet-5-5")
+        XCTAssertEqual(cfg.model(for: .anthropic), "claude-sonnet-5-6")
         XCTAssertEqual(cfg.model(for: .openai), "gpt-6-luna")
         XCTAssertEqual(cfg.endpoint(for: .anthropic), "https://api.anthropic.com/v1")
         XCTAssertEqual(cfg.endpoint(for: .openai), "https://api.openai.com/v1")
@@ -186,7 +186,7 @@ final class AIProviderMigrationTests: XCTestCase {
         XCTAssertEqual(keys.items[local.keychainAccount], "sk-local")
         XCTAssertNil(keys.items[AIConfig.legacyLocalKeychainAccount])
         XCTAssertEqual(cfg.customProviders.count, 1)
-        XCTAssertEqual(cfg.model(for: .anthropic), "claude-sonnet-5-5")
+        XCTAssertEqual(cfg.model(for: .anthropic), "claude-sonnet-5-6")
         XCTAssertEqual(try storedJSON()["revision"] as? Int, AIConfig.currentRevision)
     }
 
@@ -278,7 +278,7 @@ final class AIProviderMigrationTests: XCTestCase {
         let cfg = load(appleAvailable: true)
         XCTAssertEqual(cfg.defaultProvider, .appleIntelligence)
         XCTAssertFalse(cfg.enabled, "AI stays opt-in")
-        XCTAssertEqual(cfg.model(for: .anthropic), "claude-sonnet-5-5")
+        XCTAssertEqual(cfg.model(for: .anthropic), "claude-sonnet-5-6")
         XCTAssertEqual(cfg.model(for: .openai), "gpt-6-luna")
         // Decided once: Apple Intelligence going away later doesn't flip it.
         XCTAssertEqual(load(appleAvailable: false).defaultProvider, .appleIntelligence)

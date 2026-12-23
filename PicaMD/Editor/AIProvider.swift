@@ -44,11 +44,11 @@ enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 
     /// Current defaults, checked against the providers' model lists on
-    /// 2026-10-21. Empty for Apple
+    /// 2026-12-23. Empty for Apple
     /// Intelligence: the system picks the on-device model variant.
     var defaultModel: String {
         switch self {
-        case .anthropic:           return "claude-sonnet-5-5"
+        case .anthropic:           return "claude-sonnet-5-6"
         case .openai:              return "gpt-6-luna"
         case .appleIntelligence:   return ""
         }
@@ -233,7 +233,7 @@ struct AICompletionRequest {
 /// shapes without spinning up a server.
 ///
 /// No request sets `temperature` (or any other sampling parameter):
-/// Claude Sonnet 5.5 and OpenAI's reasoning models reject it with a 400.
+/// Claude Sonnet 5.6 and OpenAI's reasoning models reject it with a 400.
 enum AIRequestBuilder {
 
     static func build(
