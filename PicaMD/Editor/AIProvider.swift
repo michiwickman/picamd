@@ -225,6 +225,17 @@ struct AICompletionRequest {
         let id = model.lowercased()
         return id.hasPrefix("claude-3") || id.hasPrefix("claude-2") || id.hasPrefix("claude-instant")
     }
+
+    /// Whether `model` is one of OpenAI's own GPT-5 or later models, with or
+    /// without a gateway's `openai/` prefix. They accept 128k output tokens
+    /// wherever they're served. `gpt-oss` (open weights, often self-hosted)
+    /// and GPT-4 and earlier (small output limits) don't count.
+    static func isCurrentGPT(_ model: String) -> Bool {
+        var id = model.lowercased()
+        if id.hasPrefix("openai/") { id.removeFirst("openai/".count) }
+        guard id.hasPrefix("gpt-") else { return false }
+        return (Int(id.dropFirst("gpt-".count).prefix(while: \.isNumber)) ?? 0) >= 5
+    }
 }
 
 /// Builds provider-specific `URLRequest`s from an `AICompletionRequest`.
@@ -333,9 +344,12 @@ enum AIRequestBuilder {
         // hosts (Groq, Ollama, vLLM, …) still expect `max_tokens`, and
         // reject one above the model's output limit with a 400. The
         // built-in OpenAI entry pointed at such a host keeps the cap it
-        // had before 0.10.0, as custom providers do.
+        // had before 0.10.0, as custom providers do. The exception is a
+        // current GPT model behind a proxy or gateway: the model sets the
+        // limit there, not the host, and thinking alone can use up 2048.
         switch format {
-        case .openAI where url.host?.hasSuffix("api.openai.com") == true:
+        case .openAI where url.host?.hasSuffix("api.openai.com") == true
+            || AICompletionRequest.isCurrentGPT(req.model):
             body["max_completion_tokens"] = req.maxTokens
         case .openAI, .openAICompatible:
             body["max_tokens"] = min(req.maxTokens, AICompletionRequest.compatibleMaxTokensCap)

@@ -6,6 +6,15 @@ is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The default Anthropic model is Claude Sonnet 5.6.
+
+### Fixed
+
+- GPT-5 and later models reached through a proxy or gateway on the OpenAI
+  entry are no longer limited to 2048 output tokens.
+
 ## [0.10.0] — 2026-10-21
 
 The first release since 0.8.0-alpha. It also contains every change listed

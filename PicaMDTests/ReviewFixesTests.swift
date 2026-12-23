@@ -158,6 +158,24 @@ final class AIReviewFixesTests: XCTestCase {
         XCTAssertEqual(custom["max_tokens"] as? Int, 2048)
     }
 
+    /// A proxy in front of OpenAI must not shrink the output limit.
+    func testCurrentGPTModelsKeepTheFullOutputLimitBehindAProxy() throws {
+        func body(_ format: AIAPIFormat, _ model: String) throws -> [String: Any] {
+            let req = try AIRequestBuilder.build(format: format, endpoint: URL(string: "http://127.0.0.1:4000/v1")!,
+                                                 apiKey: "k", request: AICompletionRequest(userPrompt: "hi", model: model))
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(req.httpBody)) as? [String: Any])
+        }
+        for model in ["gpt-6-luna", "gpt-6.2-sol", "openai/gpt-5.6-terra", "GPT-10"] {
+            let json = try body(.openAI, model)
+            XCTAssertEqual(json["max_completion_tokens"] as? Int, AICompletionRequest.defaultMaxTokens, model)
+            XCTAssertNil(json["max_tokens"], model)
+        }
+        for model in ["gpt-oss-20b", "gpt-4-turbo", "llama-4", "claude-sonnet-5-6"] {
+            XCTAssertEqual(try body(.openAI, model)["max_tokens"] as? Int, 2048, model)
+        }
+        XCTAssertEqual(try body(.openAICompatible, "gpt-6-luna")["max_tokens"] as? Int, 2048)
+    }
+
     /// Claude 3 models reject a `max_tokens` above their output limit.
     func testLegacyClaudeModelsKeepTheirOutputLimit() throws {
         func maxTokens(_ model: String) throws -> Int? {
