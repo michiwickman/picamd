@@ -74,32 +74,30 @@ extension Frontmatter {
         if field == .tags {
             return edit(source: source, tags: newValue.split(separator: ",").map(String.init))
         }
-        guard lockReason(for: field, in: source) == nil else { return nil }
-        let value = singleLine(newValue)
         let fm = build(from: source)
-        let current = field == .title ? fm.title : fm.date
-        guard value != (current ?? "") else { return nil }
+        guard lockReason(for: field, in: source, frontmatter: fm) == nil else { return nil }
+        let value = singleLine(newValue)
+        let reads: (Frontmatter) -> String? = { field == .title ? $0.title : $0.date }
+        guard value != (reads(fm) ?? "") else { return nil }
 
         let key = fm.writeKey(for: field)
-        let reads: (Frontmatter) -> String? = { field == .title ? $0.title : $0.date }
         guard let entry = fm.entries[key] else {
             return firstRoundTrip([render(value, style: .plain, field: field), doubleQuoted(value)].map {
                 insert(line: "\(key): \($0)", into: fm, source: source)
             }, source: source) { reads($0) == value }
         }
-        if value.isEmpty { return remove(entry, source: source) }
+        if value.isEmpty { return replace(entry, with: "", source: source) }
         return firstRoundTrip([render(value, style: entry.style, field: field), doubleQuoted(value)].map {
-            replace(entry, with: entry.keyPrefix + entry.valueSeparator + $0
-                    + entry.trailingText + entry.lineBreak, source: source)
+            replace(entry, with: entry.line(value: $0), source: source)
         }, source: source) { reads($0) == value }
     }
 
     /// Replace the tag list. Empty strings and repeats are dropped; an
     /// empty list removes the key.
     static func edit(source: String, tags newTags: [String]) -> TextEdit? {
-        guard lockReason(for: .tags, in: source) == nil else { return nil }
-        let tags = normalizedTags(newTags)
         let fm = build(from: source)
+        guard lockReason(for: .tags, in: source, frontmatter: fm) == nil else { return nil }
+        let tags = normalizedTags(newTags)
         guard tags != fm.tags else { return nil }
 
         // The inline array fallbacks: plain items where YAML allows it,
@@ -109,15 +107,12 @@ extension Frontmatter {
             return firstRoundTrip(fallbacks.map { insert(line: "tags: " + $0, into: fm, source: source) },
                                   source: source) { $0.tags == tags }
         }
-        if tags.isEmpty { return remove(entry, source: source) }
+        if tags.isEmpty { return replace(entry, with: "", source: source) }
 
-        func valueLine(_ value: String) -> String {
-            entry.keyPrefix + entry.valueSeparator + value + entry.trailingText + entry.lineBreak
-        }
         var candidates: [String]
         switch entry.style {
         case .inlineArray(let quote):
-            candidates = [valueLine(inlineArray(tags, quote: quote))]
+            candidates = [entry.line(value: inlineArray(tags, quote: quote))]
         case .blockList(let indent, let gap, let quote):
             let lineBreak = entry.lineBreak.isEmpty ? "\n" : entry.lineBreak
             candidates = [quote, "\""].map { quote in
@@ -129,11 +124,11 @@ extension Frontmatter {
             // `tags: a, b` — a comma list in one scalar. A tag with a
             // comma, or a bracket or quote where the list reader takes it
             // for syntax, fails the read-back and becomes an inline array.
-            candidates = [valueLine(render(tags.joined(separator: ", "), style: entry.style, field: .tags))]
+            candidates = [entry.line(value: render(tags.joined(separator: ", "), style: entry.style, field: .tags))]
         case .empty:
             candidates = []
         }
-        candidates += fallbacks.map(valueLine)
+        candidates += fallbacks.map(entry.line)
         return firstRoundTrip(candidates.map { replace(entry, with: $0, source: source) },
                               source: source) { $0.tags == tags }
     }
@@ -169,10 +164,6 @@ extension Frontmatter {
     private static func replace(_ entry: Entry, with text: String, source: String) -> TextEdit {
         TextEdit(range: entry.range, replacement: text,
                  expected: (source as NSString).substring(with: entry.range))
-    }
-
-    private static func remove(_ entry: Entry, source: String) -> TextEdit {
-        replace(entry, with: "", source: source)
     }
 
     /// A new key goes last in the block, in front of the closing fence
@@ -270,14 +261,12 @@ extension Frontmatter {
 }
 
 private extension Frontmatter.Entry {
-    /// The whitespace after the colon, or one space when there was none
-    /// (`title:` with no value).
-    var valueSeparator: String { separator.isEmpty ? " " : separator }
-
-    /// The comment after the value, separated by a space.
-    var trailingText: String {
-        guard let first = trailing.first else { return "" }
-        return first == " " || first == "\t" ? trailing : " " + trailing
+    /// The key line with a new value. Keeps the whitespace after the
+    /// colon, or writes one space when there was none (`title:` with no
+    /// value); a comment after the value stays, separated by a space.
+    func line(value: String) -> String {
+        let gap = trailing.isEmpty || trailing.hasPrefix(" ") || trailing.hasPrefix("\t") ? "" : " "
+        return keyPrefix + (separator.isEmpty ? " " : separator) + value + gap + trailing + lineBreak
     }
 
     /// `key:` with indented, non-list lines below: a nested map the

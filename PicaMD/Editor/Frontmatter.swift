@@ -141,9 +141,7 @@ struct Frontmatter: Equatable {
     // a regex syntax error is a programmer error caught at startup, not a
     // recoverable runtime condition. This follows the SyntaxHighlighter
     // convention for static regex constants.
-    static let fenceRegex: NSRegularExpression = {
-        try! NSRegularExpression(pattern: fencePattern)
-    }()
+    static let fenceRegex = try! NSRegularExpression(pattern: fencePattern)
 
     // MARK: - Build
 
@@ -344,14 +342,14 @@ struct Frontmatter: Equatable {
         let gap = String(afterDash.prefix { $0 == " " || $0 == "\t" })
         guard !gap.isEmpty || afterDash.isEmpty else { return nil }   // `-foo` is not an item
         let body = String(afterDash.dropFirst(gap.count))
-        let (value, _) = scanValue(body)
-        switch value {
-        case .doubleQuoted(let text): return ListItem(value: text, indent: indent, gap: gap, quote: "\"")
-        case .singleQuoted(let text): return ListItem(value: text, indent: indent, gap: gap, quote: "'")
-        case .plain(let text): return ListItem(value: text, indent: indent, gap: gap, quote: nil)
-        case .inlineArray(let raw, _): return ListItem(value: raw, indent: indent, gap: gap, quote: nil)
-        case .blockScalarIndicator: return ListItem(value: body, indent: indent, gap: gap, quote: nil)
+        let (value, quote): (String, Character?) = switch scanValue(body).0 {
+        case .doubleQuoted(let text): (text, "\"")
+        case .singleQuoted(let text): (text, "'")
+        case .plain(let text): (text, nil)
+        case .inlineArray(let raw, _): (raw, nil)
+        case .blockScalarIndicator: (body, nil)
         }
+        return ListItem(value: value, indent: indent, gap: gap, quote: quote)
     }
 
     private enum ScannedValue {

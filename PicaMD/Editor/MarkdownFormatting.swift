@@ -53,12 +53,12 @@ enum InlineStyle: CaseIterable, Sendable {
 
     /// The editor's own span patterns: group 1 is the opening marker,
     /// group 2 the content, and the closing marker repeats group 1.
-    fileprivate var spanPatterns: [NSRegularExpression] {
+    fileprivate var spanPattern: NSRegularExpression {
         switch self {
-        case .bold: return [MarkdownRegexes.bold]
-        case .italic: return [MarkdownRegexes.italic]
-        case .strikethrough: return [MarkdownRegexes.strikethrough]
-        case .code: return [MarkdownRegexes.inlineCode]
+        case .bold: return MarkdownRegexes.bold
+        case .italic: return MarkdownRegexes.italic
+        case .strikethrough: return MarkdownRegexes.strikethrough
+        case .code: return MarkdownRegexes.inlineCode
         }
     }
 
@@ -291,30 +291,22 @@ extension MarkdownEdits {
     /// The spans of `style` on `line` that overlap `segment`, in order.
     private static func spans(of style: InlineStyle, touching segment: NSRange, in ns: NSString,
                               line: NSRange) -> [(open: NSRange, close: NSRange)] {
-        var pairs: [(open: NSRange, close: NSRange)] = []
-        for regex in style.spanPatterns {
-            for match in regex.matches(in: ns as String, range: line)
-            where NSIntersectionRange(match.range, segment).length > 0 {
-                let open = match.range(at: 1)
-                let content = match.range(at: 2)
-                pairs.append((open, NSRange(location: NSMaxRange(content), length: open.length)))
-            }
-        }
-        return pairs.sorted { $0.open.location < $1.open.location }
+        style.spanPattern.matches(in: ns as String, range: line)
+            .filter { NSIntersectionRange($0.range, segment).length > 0 }
+            .map(markerRanges)
     }
 
     /// A span of `style` on `line` with the caret strictly inside it.
     private static func enclosingSpan(of style: InlineStyle, at caret: Int, in ns: NSString,
                                       line: NSRange) -> (open: NSRange, close: NSRange)? {
-        for regex in style.spanPatterns {
-            for match in regex.matches(in: ns as String, range: line) {
-                guard caret > match.range.location, caret < NSMaxRange(match.range) else { continue }
-                let open = match.range(at: 1)
-                let content = match.range(at: 2)
-                return (open, NSRange(location: NSMaxRange(content), length: open.length))
-            }
-        }
-        return nil
+        style.spanPattern.matches(in: ns as String, range: line)
+            .first { caret > $0.range.location && caret < NSMaxRange($0.range) }
+            .map(markerRanges)
+    }
+
+    private static func markerRanges(of match: NSTextCheckingResult) -> (open: NSRange, close: NSRange) {
+        let open = match.range(at: 1)
+        return (open, NSRange(location: NSMaxRange(match.range(at: 2)), length: open.length))
     }
 
     private static func isMarker(_ ns: NSString, at index: Int, of style: InlineStyle, within line: NSRange) -> Bool {
@@ -353,13 +345,12 @@ extension MarkdownEdits {
     /// The word around the caret: letters and digits, joined by `'`, `’`
     /// or `-` (`don't`, `well-known`). Markup characters end a word.
     private static func wordRange(at caret: Int, in ns: NSString, line: NSRange) -> NSRange? {
-        func isPart(_ range: NSRange) -> Bool {
-            guard let ch = ns.substring(with: range).first else { return false }
-            return ch.isLetter || ch.isNumber || ch == "'" || ch == "’" || ch == "-"
-        }
         func isCore(_ range: NSRange) -> Bool {
             guard let ch = ns.substring(with: range).first else { return false }
             return ch.isLetter || ch.isNumber
+        }
+        func isPart(_ range: NSRange) -> Bool {
+            isCore(range) || ["'", "’", "-"].contains(ns.substring(with: range).first)
         }
         var start = caret, end = caret
         while start > line.location {
@@ -437,10 +428,9 @@ extension MarkdownEdits {
         var start = sel.location, end = NSMaxRange(sel)
         while start < end, isWhitespaceOrNewline(ns.character(at: start)) { start += 1 }
         while end > start, isWhitespaceOrNewline(ns.character(at: end - 1)) { end -= 1 }
-        let label = ns.substring(with: NSRange(location: start, length: end - start))
-        let target = start < end ? NSRange(location: start, length: end - start)
-                                 : NSRange(location: sel.location, length: 0)
-        let replaced = sel.length > 0 && start == end ? sel : target
+        let trimmed = NSRange(location: start, length: end - start)
+        let label = ns.substring(with: trimmed)
+        let replaced = start < end ? trimmed : sel
         let link = "[" + label + "](" + url + ")"
         let newText = applying([(replaced, link)], to: ns)
         let labelLength = (label as NSString).length

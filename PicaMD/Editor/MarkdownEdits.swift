@@ -29,54 +29,32 @@ enum MarkdownEdits {
         let allAtLevel = lines.allSatisfy { detectedHeadingLevel(of: nsString.substring(with: $0)) == level }
         let targetLevel = allAtLevel ? 0 : level
 
-        var result = nsString as String
-        // Iterate in reverse so earlier ranges aren't invalidated. Each line
-        // keeps its own line break, whatever it is: deciding by
+        // Each line keeps its own line break, whatever it is: deciding by
         // `hasSuffix("\n")` dropped CRLF breaks, because "\r\n" is one
         // Character and never ends in "\n".
-        for r in lines.reversed() {
-            let (body, lineBreak) = splitLineBreak((result as NSString).substring(with: r))
-            let stripped = stripHeadingMarker(from: body)
-            let newBody = targetLevel == 0
-                ? stripped
-                : String(repeating: "#", count: targetLevel) + " " + stripped
-            let mutable = NSMutableString(string: result)
-            mutable.replaceCharacters(in: r, with: newBody + lineBreak)
-            result = mutable as String
-        }
+        let marker = targetLevel == 0 ? "" : String(repeating: "#", count: targetLevel) + " "
+        let result = applying(lines.map {
+            ($0, marker + stripHeadingMarker(from: nsString.substring(with: $0)))
+        }, to: nsString)
         // Compute new selection — keep it on the same logical lines.
         // Simplest approximation: collapse to the start of the first
-        // affected line, length 0. `lines` is non-empty by the guard
-        // above, but we use a safe fallback so this can't crash on a
-        // pathological input.
-        let firstLineLoc = lines.first?.location ?? selection.location
-        let newSel = NSRange(location: firstLineLoc, length: 0)
-        return Result(text: result, selection: clamp(newSel, in: result))
+        // affected line, length 0.
+        return Result(text: result, selection: clamp(NSRange(location: lines[0].location, length: 0), in: result))
     }
 
     /// Detect the existing heading level of a single line of source.
     /// Returns 0 if the line is a paragraph.
     static func detectedHeadingLevel(of line: String) -> Int {
-        let trimmed = splitLineBreak(line).body
-        var hashes = 0
-        for ch in trimmed {
-            if ch == "#" { hashes += 1; if hashes > 6 { return 0 } } else { break }
-        }
-        guard hashes >= 1 && hashes <= 6 else { return 0 }
+        let hashes = line.prefix { $0 == "#" }.count
         // Must be followed by a space
-        let idx = trimmed.index(trimmed.startIndex, offsetBy: hashes)
-        guard idx < trimmed.endIndex, trimmed[idx] == " " else { return 0 }
-        return hashes
+        return (1...6).contains(hashes) && line.dropFirst(hashes).first == " " ? hashes : 0
     }
 
     /// Strip leading `#`s and the single space after them. A line break
     /// at the end is kept as it is.
     static func stripHeadingMarker(from line: String) -> String {
         let level = detectedHeadingLevel(of: line)
-        guard level > 0 else { return line }
-        let (body, lineBreak) = splitLineBreak(line)
-        let startIdx = body.index(body.startIndex, offsetBy: level + 1)
-        return String(body[startIdx...]) + lineBreak
+        return level > 0 ? String(line.dropFirst(level + 1)) : line
     }
 
     // MARK: - Move line
@@ -87,54 +65,36 @@ enum MarkdownEdits {
         guard let firstLine = lines.first, let lastLine = lines.last else {
             return Result(text: text, selection: selection)
         }
-        let blockStart = firstLine.location
-        let blockEnd = NSMaxRange(lastLine)
-        let blockRange = NSRange(location: blockStart, length: blockEnd - blockStart)
-        let blockText = nsString.substring(with: blockRange)
+        let block = NSRange(location: firstLine.location, length: NSMaxRange(lastLine) - firstLine.location)
 
+        // Moving means swapping the block with the line above or below.
+        let upper: NSRange, lower: NSRange
+        switch direction {
+        case .up:
+            guard block.location > 0 else { return Result(text: text, selection: selection) }
+            upper = nsString.lineRange(for: NSRange(location: block.location - 1, length: 0))
+            lower = block
+        case .down:
+            guard NSMaxRange(block) < nsString.length else { return Result(text: text, selection: selection) }
+            upper = block
+            lower = nsString.lineRange(for: NSRange(location: NSMaxRange(block), length: 0))
+        }
         // Line breaks are compared as UTF-16, not with `hasSuffix("\n")`:
         // "\r\n" is one Character, so a CRLF line never "ends in \n" and
         // the old checks added a bare "\n" behind it.
-        switch direction {
-        case .up:
-            guard blockStart > 0 else { return Result(text: text, selection: selection) }
-            let prevRange = nsString.lineRange(for: NSRange(location: blockStart - 1, length: 0))
-            let prev = splitLineBreak(nsString.substring(with: prevRange))
-            let block = splitLineBreak(blockText)
-            // The last line of the document has no break of its own; it
-            // takes the one of the line it swaps with, which then ends the
-            // document without one.
-            let combined = block.lineBreak.isEmpty
-                ? block.body + prev.lineBreak + prev.body
-                : blockText + prev.body + prev.lineBreak
-            let combinedRange = NSRange(location: prevRange.location,
-                                        length: prevRange.length + blockRange.length)
-            let mutable = NSMutableString(string: nsString)
-            mutable.replaceCharacters(in: combinedRange, with: combined)
-            let newSel = NSRange(location: max(0, selection.location - prevRange.length),
-                                 length: selection.length)
-            return Result(text: mutable as String, selection: clamp(newSel, in: mutable as String))
-
-        case .down:
-            let docLength = nsString.length
-            guard blockEnd < docLength else { return Result(text: text, selection: selection) }
-            let nextRange = nsString.lineRange(for: NSRange(location: blockEnd, length: 0))
-            let next = splitLineBreak(nsString.substring(with: nextRange))
-            let block = splitLineBreak(blockText)
-            // A block with a line below it always ends in a break. When that
-            // line is the last one and has none, the block hands it its
-            // break and ends the document without one.
-            let combined = next.lineBreak.isEmpty
-                ? next.body + block.lineBreak + block.body
-                : next.body + next.lineBreak + blockText
-            let combinedRange = NSRange(location: blockRange.location,
-                                        length: blockRange.length + nextRange.length)
-            let mutable = NSMutableString(string: nsString)
-            mutable.replaceCharacters(in: combinedRange, with: combined)
-            let shift = nextRange.length + (next.lineBreak.isEmpty ? (block.lineBreak as NSString).length : 0)
-            let newSel = NSRange(location: selection.location + shift, length: selection.length)
-            return Result(text: mutable as String, selection: clamp(newSel, in: mutable as String))
-        }
+        let first = splitLineBreak(nsString.substring(with: upper))
+        let second = splitLineBreak(nsString.substring(with: lower))
+        // The last line of the document has no break of its own; it takes
+        // the one of the line it swaps with, which then ends the document
+        // without one.
+        let newFirst = second.body + (second.lineBreak.isEmpty ? first.lineBreak : second.lineBreak)
+        let newSecond = first.body + (second.lineBreak.isEmpty ? "" : first.lineBreak)
+        let result = nsString.replacingCharacters(in: NSUnionRange(upper, lower), with: newFirst + newSecond)
+        let location = direction == .up
+            ? max(0, selection.location - upper.length)
+            : selection.location + (newFirst as NSString).length
+        return Result(text: result,
+                      selection: clamp(NSRange(location: location, length: selection.length), in: result))
     }
 
     enum MoveDirection { case up, down }
@@ -143,33 +103,22 @@ enum MarkdownEdits {
 
     static func duplicate(in text: String, selection: NSRange) -> Result {
         let nsString = text as NSString
-        if selection.length == 0 {
-            // Duplicate the current line
-            let lineRange = nsString.lineRange(for: NSRange(location: selection.location, length: 0))
-            let originalLine = nsString.substring(with: lineRange)
-            // Duplicate sits AFTER the existing line. If the original ends
-            // with a line break, just repeat it. Otherwise (last line of
-            // doc) the copy is preceded by the document's own break so the
-            // two stay distinct lines and CRLF stays CRLF.
-            let lineBreak = splitLineBreak(originalLine).lineBreak
-            let duplicate = lineBreak.isEmpty
-                ? documentLineBreak(in: nsString) + originalLine
-                : originalLine
-            let mutable = NSMutableString(string: nsString)
-            mutable.insert(duplicate, at: NSMaxRange(lineRange))
-            // Same column on the duplicated line. UTF-16 lengths, like every
-            // NSRange: `count` counts "\r\n" (and an emoji) as one.
-            let newCursor = NSRange(location: selection.location + (duplicate as NSString).length, length: 0)
-            return Result(text: mutable as String, selection: clamp(newCursor, in: mutable as String))
-        } else {
-            // Duplicate the selection inline (right after the existing one)
-            let snippet = nsString.substring(with: selection)
-            let mutable = NSMutableString(string: nsString)
-            mutable.insert(snippet, at: NSMaxRange(selection))
-            // Place cursor at the end of the duplicated copy, no selection
-            let newCursor = NSRange(location: NSMaxRange(selection) + (snippet as NSString).length, length: 0)
-            return Result(text: mutable as String, selection: clamp(newCursor, in: mutable as String))
+        // Without a selection the current line, else the selection inline;
+        // the copy goes right after it.
+        let source = selection.length == 0 ? nsString.lineRange(for: selection) : selection
+        var copy = nsString.substring(with: source)
+        // The document's last line has no break to repeat: the copy is
+        // preceded by the document's own break so the two stay distinct
+        // lines and CRLF stays CRLF.
+        if selection.length == 0, splitLineBreak(copy).lineBreak.isEmpty {
+            copy = documentLineBreak(in: nsString) + copy
         }
+        let result = nsString.replacingCharacters(in: NSRange(location: NSMaxRange(source), length: 0), with: copy)
+        // Same column on the duplicated line, or the end of the duplicated
+        // selection. UTF-16 lengths, like every NSRange: `count` counts
+        // "\r\n" (and an emoji) as one.
+        let cursor = NSRange(location: NSMaxRange(selection) + (copy as NSString).length, length: 0)
+        return Result(text: result, selection: clamp(cursor, in: result))
     }
 
     // MARK: - Select line
@@ -187,44 +136,23 @@ enum MarkdownEdits {
 
     // MARK: - Auto-pair
 
-    /// Pairs `(`/`{`/`[`/`"`/`'`/`*`/`_`/`` ` ``/`~`/`=`/`$` with the
-    /// matching close char. Returns the result of the auto-pair if the
+    private static let closingCharacters: [Character: Character] =
+        ["(": ")", "[": "]", "{": "}", "\"": "\"", "'": "'", "`": "`"]
+
+    /// Pairs an opening bracket, quote or backtick with the matching close
+    /// char. Returns the result of the auto-pair if the
     /// input is a known opening character; otherwise nil so the caller
     /// can fall through to default insertion.
     static func autoPair(input: String, in text: String, selection: NSRange) -> Result? {
-        guard input.count == 1, let ch = input.first else { return nil }
+        guard input.count == 1, let ch = input.first, let close = closingCharacters[ch] else { return nil }
         if selection.length == 0, !shouldAutoPair(ch, in: text, at: selection.location) {
             return nil
         }
-        let pair: Character?
-        switch ch {
-        case "(": pair = ")"
-        case "[": pair = "]"
-        case "{": pair = "}"
-        case "\"": pair = "\""
-        case "'": pair = "'"
-        case "`": pair = "`"
-        default: return nil
-        }
-        guard let close = pair else { return nil }
-
+        // Wrap the selection; without one the cursor lands between the pair.
         let nsString = text as NSString
-        if selection.length > 0 {
-            // Wrap the selection
-            let inner = nsString.substring(with: selection)
-            let replaced = String(ch) + inner + String(close)
-            let mutable = NSMutableString(string: nsString)
-            mutable.replaceCharacters(in: selection, with: replaced)
-            let newSel = NSRange(location: selection.location + 1, length: (inner as NSString).length)
-            return Result(text: mutable as String, selection: newSel)
-        } else {
-            // Insert pair, place cursor between
-            let insert = String(ch) + String(close)
-            let mutable = NSMutableString(string: nsString)
-            mutable.insert(insert, at: selection.location)
-            let newSel = NSRange(location: selection.location + 1, length: 0)
-            return Result(text: mutable as String, selection: newSel)
-        }
+        let inner = nsString.substring(with: selection)
+        return Result(text: nsString.replacingCharacters(in: selection, with: "\(ch)\(inner)\(close)"),
+                      selection: NSRange(location: selection.location + 1, length: selection.length))
     }
 
     /// Whether typing `ch` at `location` (no selection) should insert
@@ -301,13 +229,11 @@ enum MarkdownEdits {
     /// next char is `)`), returns a result that just hops the cursor
     /// forward instead of inserting a duplicate close char.
     static func autoSkip(closing input: String, in text: String, selection: NSRange) -> Result? {
-        guard input.count == 1, selection.length == 0 else { return nil }
         let nsString = text as NSString
-        guard selection.location < nsString.length else { return nil }
-        let nextChar = nsString.substring(with: NSRange(location: selection.location, length: 1))
-        guard nextChar == input else { return nil }
-        let isClose = ")]}\"'`".contains(input)
-        guard isClose else { return nil }
+        guard input.count == 1, ")]}\"'`".contains(input),
+              selection.length == 0, selection.location < nsString.length,
+              nsString.substring(with: NSRange(location: selection.location, length: 1)) == input
+        else { return nil }
         return Result(text: text, selection: NSRange(location: selection.location + 1, length: 0))
     }
 
@@ -330,63 +256,29 @@ enum MarkdownEdits {
         let cursor = selection.location
         guard cursor >= 1, cursor <= nsString.length else { return nil }
 
-        let charBefore: Character = {
-            let s = nsString.substring(with: NSRange(location: cursor - 1, length: 1))
-            return s.first ?? " "
-        }()
-        guard String(charBefore) == input else { return nil }
+        /// The character `offset` places in front of the cursor.
+        func back(_ offset: Int) -> Character? {
+            cursor >= offset ? nsString.substring(with: NSRange(location: cursor - offset, length: 1)).first : nil
+        }
+        guard back(1) == input.first else { return nil }
+        /// The last `length` characters replaced by one.
+        func rewrite(_ length: Int, to replacement: String) -> Result {
+            let range = NSRange(location: cursor - length, length: length)
+            return Result(text: nsString.replacingCharacters(in: range, with: replacement),
+                          selection: NSRange(location: range.location + 1, length: 0))
+        }
 
-        // Look back further
-        let twoBack: Character? = cursor >= 2
-            ? nsString.substring(with: NSRange(location: cursor - 2, length: 1)).first
-            : nil
-        let threeBack: Character? = cursor >= 3
-            ? nsString.substring(with: NSRange(location: cursor - 3, length: 1)).first
-            : nil
-
-        let mutable = NSMutableString(string: nsString)
-
-        // `--` → en-dash
-        if input == "-" && twoBack == "-" {
-            mutable.replaceCharacters(in: NSRange(location: cursor - 2, length: 2), with: "–")
-            return Result(text: mutable as String,
-                          selection: NSRange(location: cursor - 1, length: 0))
+        let previous = back(2)
+        let opensQuote = previous.map { $0.isWhitespace || "([{".contains($0) } ?? true
+        switch input {
+        case "-" where previous == "-": return rewrite(2, to: "–")
+        case "-" where previous == "–": return rewrite(2, to: "—")
+        case "." where previous == "." && back(3) == ".": return rewrite(3, to: "…")
+        case "\"": return rewrite(1, to: opensQuote ? "“" : "”")
+        // Between letters it is an apostrophe: the closing form too.
+        case "'": return rewrite(1, to: opensQuote ? "‘" : "’")
+        default: return nil
         }
-        // `–-` → em-dash
-        if input == "-" && twoBack == "–" {
-            mutable.replaceCharacters(in: NSRange(location: cursor - 2, length: 2), with: "—")
-            return Result(text: mutable as String,
-                          selection: NSRange(location: cursor - 1, length: 0))
-        }
-        // `...` → ellipsis
-        if input == "." && twoBack == "." && threeBack == "." {
-            mutable.replaceCharacters(in: NSRange(location: cursor - 3, length: 3), with: "…")
-            return Result(text: mutable as String,
-                          selection: NSRange(location: cursor - 2, length: 0))
-        }
-        // smart double quote
-        if input == "\"" {
-            let isOpen = (twoBack == nil) || twoBack?.isWhitespace == true ||
-                         (twoBack.map { "([{".contains($0) } ?? false)
-            mutable.replaceCharacters(in: NSRange(location: cursor - 1, length: 1),
-                                       with: isOpen ? "“" : "”")
-            return Result(text: mutable as String, selection: selection)
-        }
-        // smart single quote / apostrophe
-        if input == "'" {
-            // Apostrophe (between letters): use right single quote
-            if let prev = twoBack, prev.isLetter {
-                mutable.replaceCharacters(in: NSRange(location: cursor - 1, length: 1),
-                                           with: "’")
-                return Result(text: mutable as String, selection: selection)
-            }
-            let isOpen = (twoBack == nil) || twoBack?.isWhitespace == true ||
-                         (twoBack.map { "([{".contains($0) } ?? false)
-            mutable.replaceCharacters(in: NSRange(location: cursor - 1, length: 1),
-                                       with: isOpen ? "‘" : "’")
-            return Result(text: mutable as String, selection: selection)
-        }
-        return nil
     }
 
     // MARK: - Helpers
@@ -396,9 +288,6 @@ enum MarkdownEdits {
         let startLine = nsString.lineRange(for: NSRange(location: min(selection.location, nsString.length), length: 0))
         let endLoc = max(selection.location, NSMaxRange(selection) - 1)
         let endLine = nsString.lineRange(for: NSRange(location: min(endLoc, nsString.length - 1), length: 0))
-        if NSEqualRanges(startLine, endLine) {
-            return [startLine]
-        }
         var ranges: [NSRange] = []
         var loc = startLine.location
         while loc <= endLine.location {
