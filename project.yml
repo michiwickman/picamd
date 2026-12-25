@@ -134,6 +134,9 @@ targets:
               codesign --force --preserve-metadata=identifier,entitlements,flags \
                   --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$FRAMEWORK"
           fi
+        # Without the input Xcode may copy the framework after this script.
+        inputFiles:
+          - "$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/Sparkle.framework"
         basedOnDependencyAnalysis: false
     settings:
       configs:
