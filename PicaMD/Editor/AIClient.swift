@@ -29,32 +29,19 @@ struct AIClient: AICompleting {
     let apiKey: String?
     let session: URLSession
 
-    init(format: AIAPIFormat,
-          endpoint: URL,
-          model: String,
-          apiKey: String?,
-          session: URLSession = .shared) {
-        self.format = format
-        self.endpoint = endpoint
-        self.model = model
-        self.apiKey = apiKey
-        self.session = session
-    }
-
-    /// Convenience init that resolves the endpoint URL from a string.
-    /// Returns `nil` if the URL is unparseable. Treats an empty
-    /// `apiKey` as `nil`.
+    /// Resolves the endpoint URL from a string. Returns `nil` if the URL
+    /// is unparseable. Treats an empty `apiKey` as `nil`.
     init?(format: AIAPIFormat,
            endpointString: String,
            model: String,
            apiKey: String?,
            session: URLSession = .shared) {
         guard let url = Self.endpointURL(from: endpointString) else { return nil }
-        self.init(format: format,
-                   endpoint: url,
-                   model: model,
-                   apiKey: (apiKey?.isEmpty == false) ? apiKey : nil,
-                   session: session)
+        self.format = format
+        self.endpoint = url
+        self.model = model
+        self.apiKey = (apiKey?.isEmpty == false) ? apiKey : nil
+        self.session = session
     }
 
     /// `endpointString` as an http(s) URL with a host, else `nil`
@@ -101,13 +88,7 @@ struct AIClient: AICompleting {
     /// built-in OpenAI entry and by custom providers via
     /// `AIAPIFormat.parseResponseText`.
     static func parseChatResponse(_ data: Data) throws -> String {
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw AIError.invalidResponse("top-level JSON not an object")
-        }
-        if let errorObj = json["error"] as? [String: Any],
-           let msg = errorObj["message"] as? String {
-            throw AIError.serverError(status: -1, body: msg)
-        }
+        let json = try responseObject(data)
         guard let choices = json["choices"] as? [[String: Any]],
               let first = choices.first else {
             throw AIError.invalidResponse("no choices in response")
@@ -130,6 +111,19 @@ struct AIClient: AICompleting {
             return text
         }
         throw AIError.invalidResponse("missing message.content / text")
+    }
+
+    /// The body's JSON object; an `error` object in it (both APIs use the
+    /// same shape) is thrown.
+    static func responseObject(_ data: Data, errorPrefix: String = "") throws -> [String: Any] {
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw AIError.invalidResponse("\(errorPrefix)top-level JSON not an object")
+        }
+        if let errorObj = json["error"] as? [String: Any],
+           let msg = errorObj["message"] as? String {
+            throw AIError.serverError(status: -1, body: msg)
+        }
+        return json
     }
 }
 

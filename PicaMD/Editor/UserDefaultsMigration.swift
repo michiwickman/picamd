@@ -27,15 +27,10 @@ import Foundation
 @MainActor
 enum UserDefaultsMigration {
 
-    /// Pairs of (old QuickMD key, new PicaMD key). Order doesn't
-    /// matter — each migrates independently.
-    private static let pairs: [(old: String, new: String)] = [
-        ("QuickMD.editorTheme.v1",   "PicaMD.editorTheme.v1"),
-        ("QuickMD.ai.enabled",       "PicaMD.ai.enabled"),
-        ("QuickMD.ai.endpointURL",   "PicaMD.ai.endpointURL"),
-        ("QuickMD.ai.model",         "PicaMD.ai.model"),
-        ("QuickMD.ai.replaceSelection", "PicaMD.ai.replaceSelection"),
-    ]
+    /// What follows `QuickMD.` in an old key and `PicaMD.` in the new one.
+    /// Order doesn't matter — each migrates independently.
+    private static let keys = ["editorTheme.v1", "ai.enabled", "ai.endpointURL", "ai.model",
+                               "ai.replaceSelection"]
 
     /// Marker key — written once after migration completes so we
     /// don't re-run on every launch. Using a versioned marker so
@@ -72,10 +67,7 @@ enum UserDefaultsMigration {
         // `de.michaelwittmann.PicaMD`, so PicaMD's `.standard` no
         // longer sees the QuickMD keys at all. Read the QuickMD plist
         // directly off disk and copy the values into our domain.
-        let prefsURL = legacyPreferencesURL
-
-        guard FileManager.default.fileExists(atPath: prefsURL.path),
-              let plistData = try? Data(contentsOf: prefsURL),
+        guard let plistData = try? Data(contentsOf: legacyPreferencesURL),
               let plistObj = try? PropertyListSerialization.propertyList(
                   from: plistData, options: [], format: nil),
               let oldPrefs = plistObj as? [String: Any] else {
@@ -84,12 +76,12 @@ enum UserDefaultsMigration {
             return
         }
 
-        for pair in pairs {
-            guard let value = oldPrefs[pair.old] else { continue }
+        for key in keys {
             // Never overwrite an explicit choice the user has already
             // made on the new bundle.
-            guard defaults.object(forKey: pair.new) == nil else { continue }
-            defaults.set(value, forKey: pair.new)
+            guard let value = oldPrefs["QuickMD." + key],
+                  defaults.object(forKey: "PicaMD." + key) == nil else { continue }
+            defaults.set(value, forKey: "PicaMD." + key)
         }
         // We deliberately DON'T delete the old plist. The QuickMD app
         // is gone but the user might still want their old settings
@@ -102,12 +94,11 @@ enum UserDefaultsMigration {
     /// new PicaMD entries. Never overwrites a key the user has already
     /// set on the new bundle.
     private static func migrateKeychainFromQuickMD() {
-        let oldService = legacyKeychainService
         for provider in AIProvider.allCases where provider.requiresAPIKey {
             let newAccount = provider.keychainAccount            // PicaMD.ai.<p>.apiKey
             guard Keychain.get(account: newAccount) == nil else { continue }
             let oldAccount = "QuickMD.ai.\(provider.rawValue).apiKey"
-            if let key = Keychain.value(forService: oldService, account: oldAccount) {
+            if let key = Keychain.value(forService: legacyKeychainService, account: oldAccount) {
                 Keychain.set(value: key, account: newAccount)
             }
         }

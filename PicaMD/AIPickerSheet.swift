@@ -189,9 +189,7 @@ private struct AIPickerView: View {
     }
 
     private func moveSelection(by delta: Int) {
-        let count = filtered.count
-        guard count > 0 else { return }
-        selectedIndex = max(0, min(count - 1, selectedIndex + delta))
+        selectedIndex = CommandPaletteFilter.moved(selectedIndex, by: delta, count: filtered.count)
     }
 
     private func performSelected() {

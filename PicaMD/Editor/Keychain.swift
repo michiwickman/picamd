@@ -32,12 +32,8 @@ enum Keychain {
     /// good whenever the add then failed.
     @discardableResult
     static func set(value: String, account: String) -> OSStatus {
-        guard let data = value.data(using: .utf8) else { return errSecParam }
-        let match: [String: Any] = [
-            kSecClass as String:        kSecClassGenericPassword,
-            kSecAttrService as String:  service,
-            kSecAttrAccount as String:  account,
-        ]
+        let data = Data(value.utf8)
+        let match = query(service: service, account: account)
         let status = SecItemUpdate(match as CFDictionary,
                                    [kSecValueData as String: data] as CFDictionary)
         guard status == errSecItemNotFound else {
@@ -56,35 +52,17 @@ enum Keychain {
     }
 
     static func get(account: String) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String:       kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String:  true,
-            kSecMatchLimit as String:  kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let (value, status) = read(service: service, account: account)
         if status != errSecSuccess && status != errSecItemNotFound {
             // Denied access prompt, locked keychain, … — worth a log line
             // instead of silently looking like "no key configured".
             NSLog("PicaMD: Keychain read failed (\(status))")
         }
-        guard status == errSecSuccess,
-              let data = result as? Data,
-              let string = String(data: data, encoding: .utf8) else {
-            return nil
-        }
-        return string
+        return value
     }
 
     static func delete(account: String) {
-        let query: [String: Any] = [
-            kSecClass as String:       kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
+        SecItemDelete(query(service: service, account: account) as CFDictionary)
     }
 
     /// Read a value from an explicit service identifier. Used by the
@@ -92,20 +70,24 @@ enum Keychain {
     /// service (`de.michaelwittmann.QuickMD.ai`); normal code paths use
     /// `get(account:)` which targets the current `service`.
     static func value(forService service: String, account: String) -> String? {
-        let query: [String: Any] = [
+        read(service: service, account: account).value
+    }
+
+    private static func read(service: String, account: String) -> (value: String?, status: OSStatus) {
+        var request = query(service: service, account: account)
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: AnyObject?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return (nil, status) }
+        return (String(data: data, encoding: .utf8), status)
+    }
+
+    private static func query(service: String, account: String) -> [String: Any] {
+        [
             kSecClass as String:       kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecReturnData as String:  true,
-            kSecMatchLimit as String:  kSecMatchLimitOne,
         ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess,
-              let data = result as? Data,
-              let string = String(data: data, encoding: .utf8) else {
-            return nil
-        }
-        return string
     }
 }

@@ -219,21 +219,12 @@ struct AICommandExecutor {
         var hasExplicitSelection: Bool
 
         static func derive(from source: String, range: NSRange) -> SelectionContext {
-            let nsSource = source as NSString
-            if range.length > 0 {
-                return SelectionContext(
-                    text: nsSource.substring(with: range),
-                    anchorRange: range,
-                    hasExplicitSelection: true
-                )
-            }
             // Empty selection → use the paragraph the cursor sits in.
-            let paragraph = nsSource.paragraphRange(for: range)
-            return SelectionContext(
-                text: nsSource.substring(with: paragraph),
-                anchorRange: paragraph,
-                hasExplicitSelection: false
-            )
+            let nsSource = source as NSString
+            let isExplicit = range.length > 0
+            let anchor = isExplicit ? range : nsSource.paragraphRange(for: range)
+            return SelectionContext(text: nsSource.substring(with: anchor), anchorRange: anchor,
+                                    hasExplicitSelection: isExplicit)
         }
     }
 
@@ -305,16 +296,10 @@ struct AICommandExecutor {
         let target = blockEnd(after: anchor, in: source)
         let ns = source as NSString
         let rest = ns.substring(from: target)
-        let trailer: String
-        if rest.isEmpty {
-            trailer = "\n"
-        } else if rest.hasPrefix("\n\n") || rest.hasPrefix("\n\r\n")
-                    || rest.trimmingCharacters(in: .newlines).isEmpty {
-            trailer = ""   // a blank line follows already, or only the final newline
-        } else {
-            trailer = "\n"
-        }
-        let insertion = "\n\n" + block + trailer
+        // A blank line follows already, or only the final newline.
+        let isSeparated = !rest.isEmpty && (rest.hasPrefix("\n\n") || rest.hasPrefix("\n\r\n")
+            || rest.trimmingCharacters(in: .newlines).isEmpty)
+        let insertion = "\n\n" + block + (isSeparated ? "" : "\n")
         replace(in: textView, range: NSRange(location: target, length: 0), with: insertion)
     }
 

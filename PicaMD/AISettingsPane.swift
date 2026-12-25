@@ -249,15 +249,10 @@ struct AISettingsPane: View {
         if removeKey {
             Keychain.delete(account: provider.keychainAccount)
         }
-        if let newKey, !newKey.isEmpty {
-            let status = Keychain.set(value: newKey, account: provider.keychainAccount)
-            if status != errSecSuccess {
-                // Keep the editor open so the typed key isn't lost.
-                keychainError = (SecCopyErrorMessageString(status, nil) as String?)
-                    ?? "Keychain error \(status)."
-                refreshStoredKeys()
-                return
-            }
+        if let newKey, !newKey.isEmpty, !storeKey(newKey, account: provider.keychainAccount) {
+            // Keep the editor open so the typed key isn't lost.
+            refreshStoredKeys()
+            return
         }
         config.upsertCustomProvider(provider)
         editingCustomProvider = nil
@@ -330,16 +325,19 @@ struct AISettingsPane: View {
         storedKeys = Set(accounts.filter { Keychain.get(account: $0) != nil })
     }
 
+    /// Writes a key; a failure is shown in the alert.
+    private func storeKey(_ value: String, account: String) -> Bool {
+        let status = Keychain.set(value: value, account: account)
+        guard status != errSecSuccess else { return true }
+        keychainError = (SecCopyErrorMessageString(status, nil) as String?) ?? "Keychain error \(status)."
+        return false
+    }
+
     private func saveTypedKey(account: String) {
         let value = (typedKeys[account] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
-        let status = Keychain.set(value: value, account: account)
-        guard status == errSecSuccess else {
-            // Keep the typed key in the field so nothing is lost.
-            keychainError = (SecCopyErrorMessageString(status, nil) as String?)
-                ?? "Keychain error \(status)."
-            return
-        }
+        // On failure the typed key stays in the field so nothing is lost.
+        guard storeKey(value, account: account) else { return }
         // Clear the field after save so the secret doesn't sit in
         // memory longer than necessary.
         typedKeys[account] = ""

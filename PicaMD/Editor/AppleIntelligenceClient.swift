@@ -210,8 +210,6 @@ struct AppleIntelligenceClient: AICompleting {
                 throw AIError.truncated
             }
             return response.content
-        } catch let error as AIError {
-            throw error
         } catch {
             throw Self.map(error)
         }
@@ -243,7 +241,7 @@ struct AppleIntelligenceClient: AICompleting {
     }
 
     /// Framework errors → `AIError` with a message the user can act on.
-    /// `CancellationError` (Esc) and anything unknown pass through
+    /// `CancellationError` (Esc), `AIError` and anything unknown pass through
     /// unchanged; the executor treats cancellation as "not a failure".
     static func map(_ error: any Error) -> any Error {
         switch error {

@@ -79,17 +79,10 @@ enum AIProvider: String, CaseIterable, Codable, Identifiable, Sendable {
 /// Settings ▸ AI). The API key is optional and lives in the Keychain
 /// under `keychainAccount`, never in this struct.
 struct CustomAIProvider: Codable, Equatable, Identifiable, Sendable {
-    var id: UUID
+    var id = UUID()
     var name: String
     var endpointURL: String
     var model: String
-
-    init(id: UUID = UUID(), name: String, endpointURL: String, model: String) {
-        self.id = id
-        self.name = name
-        self.endpointURL = endpointURL
-        self.model = model
-    }
 
     var keychainAccount: String {
         "PicaMD.ai.custom.\(id.uuidString).apiKey"
@@ -101,11 +94,11 @@ struct CustomAIProvider: Codable, Equatable, Identifiable, Sendable {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "Untitled provider" : trimmed
     }
+}
 
+extension CustomAIProvider {
     // Tolerant decoding: a missing field must not drop the whole list
     // (and with it the user's other providers). Only the id is required.
-    private enum CodingKeys: String, CodingKey { case id, name, endpointURL, model }
-
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
@@ -264,6 +257,16 @@ enum AIRequestBuilder {
         }
     }
 
+    /// A JSON POST to `path` under `endpoint`. Tolerates an endpoint the
+    /// user typed with the path already on it.
+    private static func postRequest(_ endpoint: URL, path: String) -> URLRequest {
+        let url = endpoint.path.hasSuffix("/" + path) ? endpoint : endpoint.appendingPathComponent(path)
+        var request = URLRequest(url: url, timeoutInterval: 300)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return request
+    }
+
     // MARK: Anthropic
 
     private static func buildAnthropic(
@@ -272,21 +275,9 @@ enum AIRequestBuilder {
         guard let key = apiKey, !key.isEmpty else {
             throw AIError.invalidResponse("Anthropic requires an API key — set one in Settings → AI")
         }
-        var url = endpoint
-        // Tolerate the user typing `…/v1` or `…/v1/` — strip a trailing
-        // `/messages` if they over-specified.
-        if !url.path.hasSuffix("/messages") {
-            url = url.appendingPathComponent("messages")
-        }
-        var urlRequest = URLRequest(url: url)
-        urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 300
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var urlRequest = postRequest(endpoint, path: "messages")
         urlRequest.setValue(key, forHTTPHeaderField: "x-api-key")
         urlRequest.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-
-        var messages: [[String: String]] = []
-        messages.append(["role": "user", "content": req.userPrompt])
 
         // No `thinking`, `effort` or `fallbacks`: the defaults suit short
         // rewrites, and a plain body stays portable across proxies and
@@ -297,7 +288,7 @@ enum AIRequestBuilder {
         var body: [String: Any] = [
             "model": req.model,
             "max_tokens": maxTokens,
-            "messages": messages,
+            "messages": [["role": "user", "content": req.userPrompt]],
         ]
         if let sys = req.systemPrompt, !sys.isEmpty {
             body["system"] = sys
@@ -314,14 +305,7 @@ enum AIRequestBuilder {
         apiKey: String?,
         req: AICompletionRequest
     ) throws -> URLRequest {
-        var url = endpoint
-        if !url.path.hasSuffix("/chat/completions") {
-            url = url.appendingPathComponent("chat/completions")
-        }
-        var urlRequest = URLRequest(url: url)
-        urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 300
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var urlRequest = postRequest(endpoint, path: "chat/completions")
         if let key = apiKey, !key.isEmpty {
             urlRequest.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         } else if format == .openAI {
@@ -347,14 +331,11 @@ enum AIRequestBuilder {
         // had before 0.10.0, as custom providers do. The exception is a
         // current GPT model behind a proxy or gateway: the model sets the
         // limit there, not the host, and thinking alone can use up 2048.
-        switch format {
-        case .openAI where url.host?.hasSuffix("api.openai.com") == true
-            || AICompletionRequest.isCurrentGPT(req.model):
+        if format == .openAI, endpoint.host?.hasSuffix("api.openai.com") == true
+            || AICompletionRequest.isCurrentGPT(req.model) {
             body["max_completion_tokens"] = req.maxTokens
-        case .openAI, .openAICompatible:
+        } else {
             body["max_tokens"] = min(req.maxTokens, AICompletionRequest.compatibleMaxTokensCap)
-        case .anthropic:
-            body["max_tokens"] = req.maxTokens
         }
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)
         return urlRequest
@@ -380,13 +361,7 @@ extension AIAPIFormat {
     /// so `thinking` blocks can come first; only `text` blocks are the
     /// answer. We concatenate them in order.
     private static func parseAnthropic(_ data: Data) throws -> String {
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw AIError.invalidResponse("Anthropic: top-level JSON not an object")
-        }
-        if let errorObj = json["error"] as? [String: Any],
-           let msg = errorObj["message"] as? String {
-            throw AIError.serverError(status: -1, body: msg)
-        }
+        let json = try AIClient.responseObject(data, errorPrefix: "Anthropic: ")
         // Check why generation stopped before trusting the text: a
         // truncated answer must never replace the user's selection, and
         // a refusal arrives as HTTP 200 with an empty or partial body.

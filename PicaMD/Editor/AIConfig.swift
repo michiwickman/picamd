@@ -21,46 +21,23 @@ struct AIConfig: Equatable {
     /// `AIProvider.rawValue`. Keeps each provider's state independent —
     /// switching from OpenAI to Anthropic doesn't lose your OpenAI
     /// endpoint customisation.
-    var providers: [String: ProviderSettings]
+    var providers = AIConfig.defaultHTTPProviderSettings
 
     /// User-defined OpenAI-compatible servers, in Settings order.
-    var customProviders: [CustomAIProvider]
+    var customProviders: [CustomAIProvider] = []
 
     /// Which one-time migrations the stored blob has been through.
     /// Absent in blobs written before 0.10.0 (= 0).
-    var revision: Int
+    var revision = AIConfig.currentRevision
 
     struct ProviderSettings: Equatable, Codable {
         var endpointURL: String
         var model: String
-
-        init(endpointURL: String, model: String) {
-            self.endpointURL = endpointURL
-            self.model = model
-        }
-
-        init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            endpointURL = (try? c.decodeIfPresent(String.self, forKey: .endpointURL)) ?? ""
-            model = (try? c.decodeIfPresent(String.self, forKey: .model)) ?? ""
-        }
     }
 
     /// 1 = custom providers replace the built-in "Local" entry, old
     /// default model IDs moved to the current ones (0.10.0).
     static let currentRevision = 1
-
-    init(enabled: Bool,
-         defaultProvider: AIProviderRef,
-         providers: [String: ProviderSettings] = AIConfig.defaultHTTPProviderSettings,
-         customProviders: [CustomAIProvider] = [],
-         revision: Int = AIConfig.currentRevision) {
-        self.enabled = enabled
-        self.defaultProvider = defaultProvider
-        self.providers = providers
-        self.customProviders = customProviders
-        self.revision = revision
-    }
 
     static let defaultHTTPProviderSettings: [String: ProviderSettings] = Dictionary(
         uniqueKeysWithValues: AIProvider.httpProviders.map {
@@ -94,19 +71,11 @@ struct AIConfig: Equatable {
     }
 
     mutating func setEndpoint(_ url: String, for provider: AIProvider) {
-        var s = providers[provider.rawValue]
-            ?? ProviderSettings(endpointURL: provider.defaultEndpoint,
-                                 model: provider.defaultModel)
-        s.endpointURL = url
-        providers[provider.rawValue] = s
+        providers[provider.rawValue] = ProviderSettings(endpointURL: url, model: model(for: provider))
     }
 
     mutating func setModel(_ model: String, for provider: AIProvider) {
-        var s = providers[provider.rawValue]
-            ?? ProviderSettings(endpointURL: provider.defaultEndpoint,
-                                 model: provider.defaultModel)
-        s.model = model
-        providers[provider.rawValue] = s
+        providers[provider.rawValue] = ProviderSettings(endpointURL: endpoint(for: provider), model: model)
     }
 
     func customProvider(id: UUID) -> CustomAIProvider? {
@@ -145,14 +114,6 @@ struct AIConfig: Equatable {
         }
     }
 
-    /// Display name for any reference, for pickers and messages.
-    func displayName(for ref: AIProviderRef) -> String {
-        switch ref {
-        case .builtIn(let p):  return p.displayName
-        case .custom(let id):  return customProvider(id: id)?.displayName ?? "Removed provider"
-        }
-    }
-
     // MARK: - Persistence
 
     static let storageKey = "PicaMD.ai.config.v2"
@@ -165,35 +126,32 @@ struct AIConfig: Equatable {
     static func load(defaults: UserDefaults = .standard,
                      keyStore: any AIKeyStore = KeychainKeyStore(),
                      appleIntelligenceAvailable: () -> Bool = { AppleIntelligence.isAvailable }) -> AIConfig {
+        let stored: StoredBlob
         if let data = defaults.data(forKey: storageKey) {
-            guard let stored = try? JSONDecoder().decode(StoredBlob.self, from: data) else {
+            guard let decoded = try? JSONDecoder().decode(StoredBlob.self, from: data) else {
                 // Not even a JSON object. Run on defaults for this session
                 // but don't save — that would overwrite the blob for good.
                 NSLog("PicaMD: couldn't read the AI configuration, using defaults without saving")
                 return .default
             }
-            if (stored.revision ?? 0) >= currentRevision {
-                return AIConfig(resolving: stored)
+            if (decoded.revision ?? 0) >= currentRevision {
+                return AIConfig(resolving: decoded)
             }
-            let migrated = migrate(stored,
-                                   presetsData: defaults.data(forKey: presetsStorageKey),
-                                   keyStore: keyStore)
-            migrated.save(to: defaults)
-            return migrated
+            stored = decoded
+        } else if let v1 = StoredBlob.fromV1(defaults: defaults) {
+            stored = v1
+        } else {
+            // Fresh install: decide the default provider once and keep it,
+            // so it doesn't flip later when Apple Intelligence finishes
+            // downloading or gets switched off.
+            let fresh = makeDefault(appleIntelligenceAvailable: appleIntelligenceAvailable())
+            fresh.save(to: defaults)
+            return fresh
         }
-        if let v1 = StoredBlob.fromV1(defaults: defaults) {
-            let migrated = migrate(v1,
-                                   presetsData: defaults.data(forKey: presetsStorageKey),
-                                   keyStore: keyStore)
-            migrated.save(to: defaults)
-            return migrated
-        }
-        // Fresh install: decide the default provider once and keep it,
-        // so it doesn't flip later when Apple Intelligence finishes
-        // downloading or gets switched off.
-        let fresh = makeDefault(appleIntelligenceAvailable: appleIntelligenceAvailable())
-        fresh.save(to: defaults)
-        return fresh
+        let migrated = migrate(stored, presetsData: defaults.data(forKey: presetsStorageKey),
+                               keyStore: keyStore)
+        migrated.save(to: defaults)
+        return migrated
     }
 
     func save(to defaults: UserDefaults = .standard) {
@@ -206,7 +164,7 @@ struct AIConfig: Equatable {
 // MARK: - Codable
 
 extension AIConfig: Codable {
-    private enum CodingKeys: String, CodingKey {
+    fileprivate enum CodingKeys: String, CodingKey {
         case enabled, defaultProvider, providers, customProviders, revision
     }
 
@@ -218,15 +176,6 @@ extension AIConfig: Codable {
         self.init(resolving: try StoredBlob(from: decoder))
     }
 
-    func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(enabled, forKey: .enabled)
-        try c.encode(defaultProvider, forKey: .defaultProvider)
-        try c.encode(providers, forKey: .providers)
-        try c.encode(customProviders, forKey: .customProviders)
-        try c.encode(revision, forKey: .revision)
-    }
-
     /// The stored blob with every field optional and provider references
     /// kept as raw strings, so the migration can see values this version
     /// no longer has a case for.
@@ -236,26 +185,6 @@ extension AIConfig: Codable {
         var providers: [String: ProviderSettings]?
         var customProviders: [CustomAIProvider]?
         var revision: Int?
-
-        init(enabled: Bool?, defaultProvider: String?, providers: [String: ProviderSettings]?,
-             customProviders: [CustomAIProvider]? = nil, revision: Int? = nil) {
-            self.enabled = enabled
-            self.defaultProvider = defaultProvider
-            self.providers = providers
-            self.customProviders = customProviders
-            self.revision = revision
-        }
-
-        init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            enabled = try? c.decodeIfPresent(Bool.self, forKey: .enabled)
-            defaultProvider = try? c.decodeIfPresent(String.self, forKey: .defaultProvider)
-            providers = (try? c.decodeIfPresent([String: LossyDecodable<ProviderSettings>].self, forKey: .providers))?
-                .compactMapValues(\.value)
-            customProviders = (try? c.decodeIfPresent([LossyDecodable<CustomAIProvider>].self, forKey: .customProviders))?
-                .compactMap(\.value)
-            revision = try? c.decodeIfPresent(Int.self, forKey: .revision)
-        }
 
         /// The flat keys of the original LM-Studio-only AI hook (v1).
         /// That hook only knew a local server, so it reads as a
@@ -303,6 +232,28 @@ extension AIConfig: Codable {
                 defaultProvider = .appleIntelligence
             }
         }
+    }
+}
+
+extension AIConfig.StoredBlob {
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: AIConfig.CodingKeys.self)
+        enabled = try? c.decodeIfPresent(Bool.self, forKey: .enabled)
+        defaultProvider = try? c.decodeIfPresent(String.self, forKey: .defaultProvider)
+        providers = (try? c.decodeIfPresent([String: LossyDecodable<AIConfig.ProviderSettings>].self,
+                                            forKey: .providers))?
+            .compactMapValues(\.value)
+        customProviders = (try? c.decodeIfPresent([LossyDecodable<CustomAIProvider>].self, forKey: .customProviders))?
+            .compactMap(\.value)
+        revision = try? c.decodeIfPresent(Int.self, forKey: .revision)
+    }
+}
+
+extension AIConfig.ProviderSettings {
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        endpointURL = (try? c.decodeIfPresent(String.self, forKey: .endpointURL)) ?? ""
+        model = (try? c.decodeIfPresent(String.self, forKey: .model)) ?? ""
     }
 }
 

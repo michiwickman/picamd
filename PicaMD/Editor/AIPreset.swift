@@ -26,48 +26,6 @@ struct AIPreset: Codable, Equatable, Identifiable {
     var providerOverride: AIProviderRef?
     var modelOverride: String?
 
-    init(id: UUID,
-         name: String,
-         systemPrompt: String?,
-         userPromptTemplate: String,
-         insertionMode: InsertionMode,
-         hotkey: Int?,
-         providerOverride: AIProviderRef? = nil,
-         modelOverride: String? = nil) {
-        self.id = id
-        self.name = name
-        self.systemPrompt = systemPrompt
-        self.userPromptTemplate = userPromptTemplate
-        self.insertionMode = insertionMode
-        self.hotkey = hotkey
-        self.providerOverride = providerOverride
-        self.modelOverride = modelOverride
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id, name, systemPrompt, userPromptTemplate, insertionMode, hotkey
-        case providerOverride, modelOverride
-    }
-
-    /// The overrides decode leniently: a provider this version doesn't
-    /// know (or one that was removed) must not fail the whole preset
-    /// array — `AIPresetStore` would then fall back to the starter set
-    /// and the next edit would overwrite the user's presets. Such a
-    /// preset just uses the default provider.
-    init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(UUID.self, forKey: .id)
-        name = try c.decode(String.self, forKey: .name)
-        systemPrompt = try c.decodeIfPresent(String.self, forKey: .systemPrompt)
-        userPromptTemplate = try c.decode(String.self, forKey: .userPromptTemplate)
-        insertionMode = try c.decode(InsertionMode.self, forKey: .insertionMode)
-        hotkey = try c.decodeIfPresent(Int.self, forKey: .hotkey)
-        providerOverride = (try? c.decodeIfPresent(String.self, forKey: .providerOverride))
-            .flatMap { $0 }
-            .flatMap(AIProviderRef.init(storageValue:))
-        modelOverride = (try? c.decodeIfPresent(String.self, forKey: .modelOverride)) ?? nil
-    }
-
     enum InsertionMode: String, Codable, CaseIterable, Identifiable {
         case replaceSelection
         case appendBelow
@@ -122,6 +80,27 @@ struct AIPreset: Codable, Equatable, Identifiable {
         let hasSystem = !(systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let bare = userPromptTemplate.trimmingCharacters(in: .whitespacesAndNewlines) == "{{selection}}"
         return !hasSystem && bare
+    }
+}
+
+extension AIPreset {
+    /// The overrides decode leniently: a provider this version doesn't
+    /// know (or one that was removed) must not fail the whole preset
+    /// array — `AIPresetStore` would then fall back to the starter set
+    /// and the next edit would overwrite the user's presets. Such a
+    /// preset just uses the default provider.
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        systemPrompt = try c.decodeIfPresent(String.self, forKey: .systemPrompt)
+        userPromptTemplate = try c.decode(String.self, forKey: .userPromptTemplate)
+        insertionMode = try c.decode(InsertionMode.self, forKey: .insertionMode)
+        hotkey = try c.decodeIfPresent(Int.self, forKey: .hotkey)
+        providerOverride = (try? c.decodeIfPresent(String.self, forKey: .providerOverride))
+            .flatMap { $0 }
+            .flatMap(AIProviderRef.init(storageValue:))
+        modelOverride = (try? c.decodeIfPresent(String.self, forKey: .modelOverride)) ?? nil
     }
 }
 

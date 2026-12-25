@@ -13,7 +13,7 @@ final class AIPresetStore: ObservableObject {
     @Published private(set) var presets: [AIPreset]
 
     private let defaults: UserDefaults
-    private let storageKey = "PicaMD.ai.presets.v1"
+    private let storageKey = AIConfig.presetsStorageKey
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
