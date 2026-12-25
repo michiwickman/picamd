@@ -18,6 +18,7 @@ final class EditorBenchmarks: XCTestCase {
 
     private struct Usage {
         var instructions: UInt64
+        var cycles: UInt64
         var footprint: UInt64
         var peak: UInt64
         var time: UInt64
@@ -29,7 +30,8 @@ final class EditorBenchmarks: XCTestCase {
                     _ = proc_pid_rusage(getpid(), RUSAGE_INFO_V6, $0)
                 }
             }
-            return Usage(instructions: info.ri_instructions, footprint: info.ri_phys_footprint,
+            return Usage(instructions: info.ri_instructions, cycles: info.ri_cycles,
+                         footprint: info.ri_phys_footprint,
                          peak: info.ri_lifetime_max_phys_footprint,
                          time: DispatchTime.now().uptimeNanoseconds)
         }
@@ -89,19 +91,26 @@ final class EditorBenchmarks: XCTestCase {
 
         var result: [String: Any] = ["doc": name]
         /// Per-repeat cost of `body`, including the debounced passes it
-        /// sets off; `sync` is the time `body` itself holds the main thread.
+        /// sets off; `sync` is what `body` itself costs while it holds the
+        /// main thread. Its time depends on the clock the CPU happens to run
+        /// at after the pause, hence instructions and GHz next to it.
         func measure(_ key: String, _ repeats: Int, _ settle: TimeInterval, _ body: (Int) -> Void) {
-            var sync: [Double] = []
+            var sync: [Double] = [], work: [Double] = [], clock: [Double] = []
             let start = Usage.now()
             for i in 0..<repeats {
-                let t = DispatchTime.now().uptimeNanoseconds
+                let from = Usage.now()
                 body(i)
-                sync.append(Double(DispatchTime.now().uptimeNanoseconds - t) / 1e6)
+                let to = Usage.now()
+                sync.append(Double(to.time - from.time) / 1e6)
+                work.append(Double(to.instructions - from.instructions) / 1e6)
+                clock.append(Double(to.cycles - from.cycles) / Double(max(1, to.time - from.time)))
                 HostedDocument.spin(settle)
             }
             let end = Usage.now()
             result["\(key)_Minstr"] = Double(end.instructions - start.instructions) / 1e6 / Double(repeats)
             result["\(key)_sync_ms"] = sync.sorted()[repeats / 2]
+            result["\(key)_sync_Minstr"] = work.sorted()[repeats / 2]
+            result["\(key)_sync_GHz"] = clock.sorted()[repeats / 2]
         }
 
         let before = Usage.now()

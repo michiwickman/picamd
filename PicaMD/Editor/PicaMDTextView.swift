@@ -53,8 +53,17 @@ final class PicaMDTextView: NSTextView {
     var nativeDocumentText: String {
         if let nativeSnapshot { return nativeSnapshot }
         let text = documentText
-        let utf8 = (text as NSString).data(using: String.Encoding.utf8.rawValue, allowLossyConversion: false)
-        let native = utf8.map { String(decoding: $0, as: UTF8.self) } ?? text
+        let source = text as NSString
+        let capacity = source.maximumLengthOfBytes(using: String.Encoding.utf8.rawValue)
+        var rest = NSRange(location: 0, length: source.length)
+        // Straight into the string's own buffer: this runs on every key.
+        let copy = String(unsafeUninitializedCapacity: capacity) { buffer in
+            var used = 0
+            source.getBytes(buffer.baseAddress, maxLength: capacity, usedLength: &used,
+                            encoding: String.Encoding.utf8.rawValue, options: [], range: rest, remaining: &rest)
+            return used
+        }
+        let native = rest.length == 0 ? copy : text
         nativeSnapshot = native
         return native
     }
