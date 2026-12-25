@@ -60,7 +60,7 @@ enum MarkdownToHTML {
 
         let title = explicitTitle
             ?? fm.title
-            ?? firstHeadingText(in: document)
+            ?? firstHeadingText(in: document).map { restoreMath(in: $0, spans: mathSpans, escaped: false) }
             ?? "Untitled"
 
         return wrap(body: html, title: title, palette: palette)
@@ -178,10 +178,11 @@ enum MarkdownToHTML {
         return (result as String, spans)
     }
 
-    static func restoreMath(in html: String, spans: [(token: String, math: String)]) -> String {
+    static func restoreMath(in html: String, spans: [(token: String, math: String)],
+                            escaped: Bool = true) -> String {
         var out = html
         for span in spans {
-            out = out.replacingOccurrences(of: span.token, with: htmlEscape(span.math))
+            out = out.replacingOccurrences(of: span.token, with: escaped ? htmlEscape(span.math) : span.math)
         }
         return out
     }

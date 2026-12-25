@@ -286,4 +286,12 @@ final class MarkdownToHTMLTests: XCTestCase {
         XCTAssertTrue(out.contains("delimiters"))
         XCTAssertTrue(out.contains("display: true"))
     }
+
+    /// Without a front matter title the first heading names the page; a
+    /// formula in it must not show up as the placeholder the parser saw.
+    func testAFormulaInTheHeadingReachesTheTitleAsWritten() {
+        let html = MarkdownToHTML.render("# Satz $a<b$\n\nText")
+        XCTAssertTrue(html.contains("<title>Satz $a&lt;b$</title>"), html)
+        XCTAssertFalse(html.contains("PicaMDMath"))
+    }
 }
