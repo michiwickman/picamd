@@ -41,7 +41,9 @@ BUILT_APP="$(
 [ -d "$BUILT_APP" ] || { echo "Build did not produce $BUILT_APP"; exit 1; }
 
 echo "==> Re-signing ad-hoc (deep)"
-codesign --force --deep --sign - "$BUILT_APP"
+# Keeping the entitlements matters: without its sandbox entitlement macOS
+# silently ignores the Quick Look extension.
+codesign --force --deep --preserve-metadata=entitlements --sign - "$BUILT_APP"
 
 echo "==> Verifying signature"
 codesign --verify --verbose=2 "$BUILT_APP"
