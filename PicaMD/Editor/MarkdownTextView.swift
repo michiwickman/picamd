@@ -1049,6 +1049,7 @@ struct MarkdownTextView: NSViewRepresentable {
                     focusMode: focusMode,
                     source: source
                 )
+                paintedBeforeLayout = PaintState(cursor: cursor, theme: highlighter.theme, focusMode: focusMode)
                 checkboxManager?.theme = highlighter.theme
                 checkboxManager?.update(matches: structure.tasks,
                                         cursorActiveRanges: [cursor],
@@ -1083,18 +1084,21 @@ struct MarkdownTextView: NSViewRepresentable {
             // the buffer covers any markup that crosses the viewport edge.
             // First pass per session is full-doc so every char gets a base
             // font + foreground colour.
-            let viewport = needsFullHighlight ? nil : computeViewportCharRange()
-            needsFullHighlight = false
-
-            let restyled = highlighter.highlight(
+            // If that pass ran before the first layout and nothing changed
+            // since, only the bands were missing, which are in by now.
+            let isPainted = !needsFullHighlight && !textChanged && paintedBeforeLayout
+                == PaintState(cursor: cursor, theme: highlighter.theme, focusMode: focusMode)
+            let restyled = isPainted ? false : highlighter.highlight(
                 textStorage: storage,
                 cursorRange: cursor,
                 blocks: blocks,
                 blockHeights: heights,
-                viewportRange: viewport,
+                viewportRange: needsFullHighlight ? nil : computeViewportCharRange(),
                 focusMode: focusMode,
                 source: source
             )
+            needsFullHighlight = false
+            paintedBeforeLayout = nil
             blockManager?.update(blocks: blocks, cursorActiveRanges: [cursor],
                                  textMoved: restyled || textMovedSinceLastPass)
 
@@ -1108,6 +1112,14 @@ struct MarkdownTextView: NSViewRepresentable {
             updateFrontmatterMetaLine(source: source, protectedRanges: structure.codeAndMath)
             textMovedSinceLastPass = false
         }
+
+        /// What the pass before the first layout painted the text for.
+        private struct PaintState: Equatable {
+            let cursor: NSRange
+            let theme: EditorTheme
+            let focusMode: Bool
+        }
+        private var paintedBeforeLayout: PaintState?
 
         /// The text the last pass saw.
         private var lastSource: String?
