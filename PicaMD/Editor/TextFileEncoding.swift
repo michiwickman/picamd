@@ -156,12 +156,18 @@ struct TextFileEncoding: Equatable, Sendable {
 
     /// `text` as bytes in this encoding, BOM included. When the encoding
     /// can't hold every character (a Windows 1252 file that now contains
-    /// an arrow or an emoji), the text is written as UTF-8 instead and the
+    /// an arrow or an emoji), or its bytes would not read back as this
+    /// text, the text is written as UTF-8 instead and the
     /// encoding that was actually used is returned with it, so the caller
     /// can tell the user and keep writing UTF-8 from then on.
     func encode(_ text: String) -> (data: Data, written: TextFileEncoding) {
         if let body = text.data(using: charset.stringEncoding, allowLossyConversion: false) {
-            return (Data(bom) + body, self)
+            let data = Data(bom) + body
+            // 8-bit bytes carry no mark. After an edit they can happen to be
+            // valid UTF-8 ("ß“" is DF 93) or look like damaged UTF-8, and
+            // the file would open as other text or not at all.
+            let isEightBit = charset == .windowsCP1252 || charset == .isoLatin1
+            if !isEightBit || Self.decode(data)?.text == text { return (data, self) }
         }
         return (Data(text.utf8), .utf8)
     }

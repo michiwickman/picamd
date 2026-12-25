@@ -129,6 +129,23 @@ final class TextFileEncodingTests: XCTestCase {
         XCTAssertNil(second.convertedFrom, "the note is shown once")
     }
 
+    /// "ß“" in Windows 1252 is DF 93, which is also valid UTF-8 ("ߓ"), and
+    /// „Spaß“ reads as damaged UTF-8 and would be refused. An edit that
+    /// leaves only such characters must not be saved as bytes that open as
+    /// something else, or not at all.
+    func testEditedTextNeverSavesAsBytesThatReopenDifferently() {
+        for text in ["Spaß“", "„Spaß“", "Ã¼"] {
+            let box = TextFileEncodingBox(TextFileEncoding(charset: .windowsCP1252, hasBOM: false))
+            let saved = MarkdownDocument.encodedForSave(text, encoding: box)
+            XCTAssertEqual(TextFileEncoding.decode(saved.data)?.text, text)
+            XCTAssertNotNil(saved.convertedFrom, "the user must be told about the conversion")
+        }
+        // Only ASCII left: the same bytes in both encodings, nothing to tell.
+        let box = TextFileEncodingBox(TextFileEncoding(charset: .windowsCP1252, hasBOM: false))
+        XCTAssertNil(MarkdownDocument.encodedForSave("Spass", encoding: box).convertedFrom)
+        XCTAssertEqual(box.value.charset, .windowsCP1252)
+    }
+
     func testRepresentableEditsStayInTheOriginalEncoding() {
         let box = TextFileEncodingBox(TextFileEncoding(charset: .windowsCP1252, hasBOM: false))
         let saved = MarkdownDocument.encodedForSave("Preis: 5 €", encoding: box)
