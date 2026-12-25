@@ -80,8 +80,7 @@ struct RecentDocumentsList {
         var paths = storedPaths
         paths.removeAll { $0 == path }
         paths.insert(path, at: 0)
-        if paths.count > Self.maxCount { paths = Array(paths.prefix(Self.maxCount)) }
-        defaults.set(paths, forKey: Self.defaultsKey)
+        defaults.set(Array(paths.prefix(Self.maxCount)), forKey: Self.defaultsKey)
     }
 
     /// Recent documents to show, most-recent first. Drops pruned entries

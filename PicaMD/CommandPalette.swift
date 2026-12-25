@@ -104,6 +104,13 @@ enum PaletteSelectionStyle {
     /// 3:1; a macOS menu highlight doesn't dim its shortcuts either.
     static let selectedSecondaryOpacity: CGFloat = 1
 
+    /// Text colours of a row filled with `accent` when `selected`.
+    static func rowColors(selected: Bool, accent: NSColor) -> (primary: Color, secondary: Color) {
+        guard selected else { return (.primary, .secondary) }
+        let primary: Color = usesDarkText(on: accent) ? .black : .white
+        return (primary, primary.opacity(selectedSecondaryOpacity))
+    }
+
     static func relativeLuminance(_ color: NSColor) -> CGFloat {
         guard let rgb = color.usingColorSpace(.sRGB) else { return 0 }
         func linear(_ c: CGFloat) -> CGFloat {
@@ -250,10 +257,7 @@ struct CommandPaletteOverlay: View {
     }
 
     private func row(_ item: CommandPaletteItem, selected: Bool) -> some View {
-        let darkText = PaletteSelectionStyle.usesDarkText(on: accent)
-        let primary: Color = selected ? (darkText ? .black : .white) : .primary
-        let secondary: Color = selected
-            ? primary.opacity(PaletteSelectionStyle.selectedSecondaryOpacity) : .secondary
+        let (primary, secondary) = PaletteSelectionStyle.rowColors(selected: selected, accent: accent)
         return HStack(spacing: 10) {
             Image(systemName: item.icon ?? "command")
                 .font(.system(size: 16))

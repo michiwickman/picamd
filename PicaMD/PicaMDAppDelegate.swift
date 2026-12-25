@@ -78,7 +78,7 @@ final class PicaMDAppDelegate: NSObject, NSApplicationDelegate {
         menuIconSuppressor.install()
         // Never show the welcome window under XCTest: it would hijack the
         // launch path and (if it ran anything modal) hang the test runner.
-        guard !Self.isRunningTests else { return }
+        guard !AppEnvironment.isHostingTests else { return }
         // Drop whatever a crashed or killed previous session left in the
         // MCP registry; documents re-register as their windows open.
         ActiveDocumentsRegistry.shared.reset(synchronously: false)
@@ -119,9 +119,6 @@ final class PicaMDAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.windows.filter { $0.isVisible && $0.styleMask.contains(.titled) }.count
     }
 
-    /// True when the process is hosting an XCTest bundle.
-    private static var isRunningTests: Bool { AppEnvironment.isHostingTests }
-
     /// Dock-icon click with no visible window and no document → the
     /// welcome window, whatever the launch setting says.
     /// Returning false tells AppKit the click is handled, so it doesn't
@@ -131,7 +128,7 @@ final class PicaMDAppDelegate: NSObject, NSApplicationDelegate {
     /// when the last document window closes — only here and at launch.)
     func applicationShouldHandleReopen(_ sender: NSApplication,
                                        hasVisibleWindows flag: Bool) -> Bool {
-        guard !Self.isRunningTests else { return true }
+        guard !AppEnvironment.isHostingTests else { return true }
         guard !flag, NSDocumentController.shared.documents.isEmpty else { return true }
         Self.log.info("reopen: showing welcome")
         showWelcomeWindow()
@@ -140,7 +137,7 @@ final class PicaMDAppDelegate: NSObject, NSApplicationDelegate {
 
     /// Nothing is open once we're gone — tell the MCP sidecar.
     func applicationWillTerminate(_ notification: Notification) {
-        guard !Self.isRunningTests else { return }
+        guard !AppEnvironment.isHostingTests else { return }
         ActiveDocumentsRegistry.shared.reset(synchronously: true)
     }
 
@@ -153,7 +150,7 @@ final class PicaMDAppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Welcome window
 
     private func showWelcomeWindow() {
-        guard !Self.isRunningTests else { return }
+        guard !AppEnvironment.isHostingTests else { return }
         if welcomeController == nil {
             welcomeController = WelcomeWindowController()
         }

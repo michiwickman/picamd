@@ -9,25 +9,22 @@ struct ExportCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .saveItem) {
             Menu("Export As") {
-                Button("HTML…") {
-                    if let d = doc {
-                        ExportCoordinator.exportHTML(
-                            source: d.source(),
-                            documentURL: d.fileURL,
-                            paletteForStyling: d.palette()
-                        )
+                Group {
+                    Button("HTML…") {
+                        if let d = doc {
+                            ExportCoordinator.exportHTML(
+                                source: d.source(),
+                                documentURL: d.fileURL,
+                                paletteForStyling: d.palette()
+                            )
+                        }
                     }
+                    Divider()
+                    Button("PDF…") { exportViaPandoc(.pdf) }
+                    Button("Word Document (.docx)…") { exportViaPandoc(.docx) }
+                    Button("EPUB…") { exportViaPandoc(.epub) }
                 }
                 .disabled(doc == nil)
-
-                Divider()
-
-                Button("PDF…") { exportViaPandoc(.pdf) }
-                    .disabled(doc == nil)
-                Button("Word Document (.docx)…") { exportViaPandoc(.docx) }
-                    .disabled(doc == nil)
-                Button("EPUB…") { exportViaPandoc(.epub) }
-                    .disabled(doc == nil)
             }
         }
     }

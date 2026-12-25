@@ -37,11 +37,7 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
             }
             let title = request.fileURL.deletingPathExtension().lastPathComponent
             let html = MarkdownToHTML.render(source, title: title)
-            guard let data = html.data(using: .utf8) else {
-                throw NSError(domain: "PicaMD.QuickLook",
-                              code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "Could not encode HTML"])
-            }
+            let data = Data(html.utf8)
             let reply = QLPreviewReply(dataOfContentType: .html,
                                         contentSize: .zero) { _ in data }
             reply.stringEncoding = .utf8

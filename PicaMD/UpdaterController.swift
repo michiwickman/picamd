@@ -26,7 +26,7 @@ final class UpdaterController: ObservableObject {
     /// silent. The check runs once at init and never changes for the
     /// process lifetime — replacing the token requires a rebuild
     /// anyway.
-    let updaterIsConfigured: Bool
+    var updaterIsConfigured: Bool { updater != nil }
 
     /// `nil` until the user configures a real `SUFeedURL`. Holding
     /// this as an optional rather than always-allocating a "muted"
@@ -39,8 +39,6 @@ final class UpdaterController: ObservableObject {
         let publicKey = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String
         let configured = (feedURL?.contains("PLACEHOLDER") == false)
                        && (publicKey?.contains("PLACEHOLDER") == false)
-        self.updaterIsConfigured = configured
-
         if configured {
             let ctrl = SPUStandardUpdaterController(
                 startingUpdater: Self.startsUpdater,
@@ -52,7 +50,6 @@ final class UpdaterController: ObservableObject {
                 .assign(to: &$canCheckForUpdates)
         } else {
             self.updater = nil
-            self.canCheckForUpdates = false
         }
     }
 
@@ -86,7 +83,7 @@ struct UpdaterCommands: Commands {
             Button("Check for Updates…") {
                 controller.updater?.checkForUpdates(nil)
             }
-            .disabled(!controller.canCheckForUpdates || !controller.updaterIsConfigured)
+            .disabled(!controller.canCheckForUpdates)
         }
     }
 }

@@ -252,10 +252,7 @@ struct WelcomeRecentsList: View {
     }
 
     private func row(_ url: URL, selected: Bool) -> some View {
-        let darkText = PaletteSelectionStyle.usesDarkText(on: accent)
-        let primary: Color = selected ? (darkText ? .black : .white) : .primary
-        let secondary: Color = selected
-            ? primary.opacity(PaletteSelectionStyle.selectedSecondaryOpacity) : .secondary
+        let (primary, secondary) = PaletteSelectionStyle.rowColors(selected: selected, accent: accent)
         let fill: Color = selected ? Color(nsColor: accent)
             : hovered == url ? Color(nsColor: .tertiarySystemFill) : .clear
         let place = subtitle(url)
@@ -324,8 +321,7 @@ struct WelcomeRecentsList: View {
 /// pulled back inside the list when entries are removed.
 enum WelcomeRecentsSelection {
     static func moved(_ index: Int, by delta: Int, count: Int) -> Int {
-        guard count > 0 else { return 0 }
-        return min(max(index + delta, 0), count - 1)
+        clamped(index + delta, count: count)
     }
 
     static func clamped(_ index: Int, count: Int) -> Int {

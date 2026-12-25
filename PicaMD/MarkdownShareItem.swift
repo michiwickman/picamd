@@ -38,7 +38,6 @@ struct MarkdownShareItem: Transferable, Sendable {
     /// share, so two documents never overwrite each other's file).
     func fileURL(temporaryDirectory directory: URL = FileManager.default.temporaryDirectory,
                  now: Date = Date()) throws -> URL {
-        let data = Data(text.utf8)
         // Comparing the file's content, not the window's "Edited" flag: the
         // file can also lag behind until autosave has written it. Decoded
         // the way the document was opened, not as UTF-8 bytes: a file in
@@ -55,7 +54,7 @@ struct MarkdownShareItem: Transferable, Sendable {
         let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent(displayName, isDirectory: false)
-        try data.write(to: url, options: .atomic)
+        try Data(text.utf8).write(to: url, options: .atomic)
         return url
     }
 

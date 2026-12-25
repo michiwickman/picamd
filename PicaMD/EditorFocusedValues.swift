@@ -11,31 +11,6 @@ import SwiftUI
 /// no-op (and the menu item disabled) when there's no active window.
 /// The menus themselves are in `ViewCommands` and `FormatCommands`.
 
-private struct FocusModeKey: FocusedValueKey {
-    typealias Value = Binding<Bool>
-}
-private struct TypewriterModeKey: FocusedValueKey {
-    typealias Value = Binding<Bool>
-}
-private struct ReflowModeKey: FocusedValueKey {
-    typealias Value = Binding<Bool>
-}
-private struct OutlineVisibleKey: FocusedValueKey {
-    typealias Value = Binding<Bool>
-}
-private struct InspectorVisibleKey: FocusedValueKey {
-    typealias Value = Binding<Bool>
-}
-private struct CommandPaletteKey: FocusedValueKey {
-    typealias Value = Binding<Bool>
-}
-private struct ActiveDocumentContextKey: FocusedValueKey {
-    typealias Value = ActiveDocumentContext
-}
-private struct SearchModelKey: FocusedValueKey {
-    typealias Value = SearchModel
-}
-
 /// What the File menu's export actions need from the active window,
 /// surfaced via `@FocusedValue`. A stable reference whose accessors read
 /// the live values at export time: publishing a struct with the whole
@@ -53,40 +28,16 @@ final class ActiveDocumentContext {
 }
 
 extension FocusedValues {
-    var focusModeBinding: Binding<Bool>? {
-        get { self[FocusModeKey.self] }
-        set { self[FocusModeKey.self] = newValue }
-    }
-    var typewriterModeBinding: Binding<Bool>? {
-        get { self[TypewriterModeKey.self] }
-        set { self[TypewriterModeKey.self] = newValue }
-    }
-    var reflowModeBinding: Binding<Bool>? {
-        get { self[ReflowModeKey.self] }
-        set { self[ReflowModeKey.self] = newValue }
-    }
+    @Entry var focusModeBinding: Binding<Bool>?
+    @Entry var typewriterModeBinding: Binding<Bool>?
+    @Entry var reflowModeBinding: Binding<Bool>?
     /// Outline sidebar shown in the active window (`@SceneStorage`).
-    var outlineVisibleBinding: Binding<Bool>? {
-        get { self[OutlineVisibleKey.self] }
-        set { self[OutlineVisibleKey.self] = newValue }
-    }
+    @Entry var outlineVisibleBinding: Binding<Bool>?
     /// Inspector column shown in the active window.
-    var inspectorVisibleBinding: Binding<Bool>? {
-        get { self[InspectorVisibleKey.self] }
-        set { self[InspectorVisibleKey.self] = newValue }
-    }
-    var commandPaletteBinding: Binding<Bool>? {
-        get { self[CommandPaletteKey.self] }
-        set { self[CommandPaletteKey.self] = newValue }
-    }
-    var activeDocumentContext: ActiveDocumentContext? {
-        get { self[ActiveDocumentContextKey.self] }
-        set { self[ActiveDocumentContextKey.self] = newValue }
-    }
+    @Entry var inspectorVisibleBinding: Binding<Bool>?
+    @Entry var commandPaletteBinding: Binding<Bool>?
+    @Entry var activeDocumentContext: ActiveDocumentContext?
     /// The active editor window's find/replace model, so the Find menu
     /// can drive ⌘F / ⌘G / Replace on whichever window is frontmost.
-    var searchModel: SearchModel? {
-        get { self[SearchModelKey.self] }
-        set { self[SearchModelKey.self] = newValue }
-    }
+    @Entry var searchModel: SearchModel?
 }

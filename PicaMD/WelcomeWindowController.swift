@@ -30,12 +30,10 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
         window.isRestorable = false                 // never resurrected on relaunch
         window.tabbingMode = .disallowed            // never join the document tab group
         window.isExcludedFromWindowsMenu = true
-        window.level = .normal
         window.center()
 
         self.init(window: window)
         window.delegate = self
-        window.contentView = NSHostingView(rootView: makeView())
 
         // Dismiss the launcher once a real document window takes focus.
         // Selector-based + `@objc nonisolated` (the notification can be
@@ -47,10 +45,6 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
             name: NSWindow.didBecomeMainNotification,
             object: nil
         )
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
     }
 
     @objc nonisolated private func documentWindowBecameMain(_ note: Notification) {
