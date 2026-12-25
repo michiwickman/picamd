@@ -102,7 +102,7 @@ final class TableCellEditor: NSObject, NSTextFieldDelegate {
             view.addSubview(field)
         }
         view.window?.makeFirstResponder(field)
-        field.currentEditor()?.selectedRange = NSRange(location: 0, length: field.stringValue.count)
+        field.currentEditor()?.selectedRange = NSRange(location: 0, length: field.stringValue.utf16.count)
     }
 
     /// What VoiceOver calls the field: which cell it edits. `row` is -1
