@@ -12,130 +12,115 @@ struct ExtractedBlock: Hashable, Sendable {
     let kind: BlockKind
     let payload: String        // raw markdown content (used to render)
 
+    /// Without the payload: two blocks of a document never share a range,
+    /// and hashing every table's text cost more than looking it up.
     func hash(into hasher: inout Hasher) {
         hasher.combine(range.location)
         hasher.combine(range.length)
         hasher.combine(kind)
-        hasher.combine(payload)
+    }
+}
+
+/// Everything the editor derives from the text alone on an edit: the
+/// blocks drawn as overlays, the task items, and the ranges the inline
+/// patterns must leave alone. One value, so the highlighter, the overlay
+/// managers and the reflow classifier work from the same scan.
+struct MarkdownStructure {
+    let code: [NSRange]
+    let math: [NSRange]
+    let frontmatter: [NSRange]
+    let blocks: [ExtractedBlock]
+    let tasks: [TaskListMatch]
+    /// Balanced `<details>…</details>` ranges, an outer one before those
+    /// inside it.
+    let details: [NSRange]
+
+    /// Code fences and math blocks: a `- [ ]` line in there is no task,
+    /// a `# line` no heading.
+    let codeAndMath: [NSRange]
+
+    init(_ source: String) {
+        let scan = MarkdownScan(source)
+        code = scan.matches(MarkdownRegexes.fencedCode, at: scan.fences).map(\.range)
+        math = scan.matches(MarkdownRegexes.mathBlock, at: scan.math).map(\.range)
+        codeAndMath = NSRange.union(code + math)
+        frontmatter = MarkdownRegexes.frontmatter
+            .firstMatch(in: scan.source, range: NSRange(location: 0, length: scan.length))
+            .map { [$0.range] } ?? []
+        blocks = BlockExtractor.blocks(in: scan, code: code, math: math)
+        tasks = CheckboxOverlayManager.taskMatches(in: scan)
+        details = Self.details(in: scan)
     }
 
-    static func == (lhs: ExtractedBlock, rhs: ExtractedBlock) -> Bool {
-        lhs.range == rhs.range && lhs.kind == rhs.kind && lhs.payload == rhs.payload
+    private static func details(in scan: MarkdownScan) -> [NSRange] {
+        let ns = scan.source as NSString
+        func isTag(_ tag: String, at location: Int) -> Bool {
+            let length = tag.utf16.count
+            return location + length <= scan.length
+                && ns.substring(with: NSRange(location: location, length: length)).lowercased() == tag
+        }
+        var openings: [Int] = []
+        var ranges: [NSRange] = []
+        for location in scan.offsets(of: "<")[0] {
+            if isTag("<details>", at: location) {
+                openings.append(location)
+            } else if isTag("</details>", at: location), let start = openings.popLast() {
+                ranges.append(NSRange(location: start, length: location + "</details>".count - start))
+            }
+        }
+        return ranges.sorted { ($0.length, -$0.location) > ($1.length, -$1.location) }
     }
 }
 
 enum BlockExtractor {
-    // Patterns are now centralised in MarkdownRegexes for one source of
-    // truth across BlockExtractor + SyntaxHighlighter.
-    private static var mathBlockRegex: NSRegularExpression { MarkdownRegexes.mathBlock }
-    private static var fencedCodeRegex: NSRegularExpression { MarkdownRegexes.fencedCode }
-    private static var mermaidFenceRegex: NSRegularExpression { MarkdownRegexes.mermaidFence }
-    private static var imageRegex: NSRegularExpression { MarkdownRegexes.blockImage }
-    private static var resizeAttributeRegex: NSRegularExpression { MarkdownRegexes.imageResizeAttribute }
-
     static func extract(from source: String) -> [ExtractedBlock] {
-        var blocks: [ExtractedBlock] = []
-        let nsString = source as NSString
-        let fullRange = NSRange(location: 0, length: nsString.length)
-
-        // First, find every fenced code-block range. Tables / math /
-        // mermaid / image patterns inside code fences must NOT be
-        // extracted as overlay blocks — otherwise the user types a
-        // literal example inside ```markdown … ``` and the editor
-        // turns the example itself into a rendered overlay (F4).
-        var codeFenceRanges: [NSRange] = []
-        fencedCodeRegex.enumerateMatches(in: source, options: [], range: fullRange) { match, _, _ in
-            if let m = match { codeFenceRanges.append(m.range) }
-        }
-        func insideCodeFence(_ r: NSRange) -> Bool {
-            for fence in codeFenceRanges {
-                if NSLocationInRange(r.location, fence) { return true }
-            }
-            return false
-        }
-
-        // Tables: contiguous lines starting with `|`, with at least one being a separator
-        for table in extractTables(in: nsString, range: fullRange) where !insideCodeFence(table.range) {
-            blocks.append(table)
-        }
-
-        // Math blocks
-        mathBlockRegex.enumerateMatches(in: source, options: [], range: fullRange) { match, _, _ in
-            guard let m = match, !insideCodeFence(m.range) else { return }
-            let payload = nsString.substring(with: m.range)
-            blocks.append(ExtractedBlock(range: m.range, kind: .mathBlock, payload: payload))
-        }
-
-        // Mermaid blocks (these are fenced code blocks themselves; no exclusion needed)
-        mermaidFenceRegex.enumerateMatches(in: source, options: [], range: fullRange) { match, _, _ in
-            guard let m = match else { return }
-            let payload = nsString.substring(with: m.range)
-            blocks.append(ExtractedBlock(range: m.range, kind: .mermaid, payload: payload))
-        }
-
-        // Block-level images: line consisting of only `![alt](url)`
-        imageRegex.enumerateMatches(in: source, options: [], range: fullRange) { match, _, _ in
-            guard let m = match, !insideCodeFence(m.range) else { return }
-            let payload = nsString.substring(with: m.range)
-            blocks.append(ExtractedBlock(range: m.range, kind: .image, payload: payload))
-        }
-
-        // Sort blocks by location for stable ordering
-        blocks.sort { $0.range.location < $1.range.location }
-        return blocks
+        MarkdownStructure(source).blocks
     }
 
-    private static func extractTables(in nsString: NSString, range: NSRange) -> [ExtractedBlock] {
-        // Fast path: skip the entire line-walk when there is no `|` in range.
-        if nsString.range(of: "|", options: [.literal], range: range).location == NSNotFound {
-            return []
+    /// Tables / math / images inside a code fence are NOT overlay blocks:
+    /// otherwise a literal example inside ```markdown … ``` would be
+    /// rendered (F4). Mermaid blocks are code fences themselves.
+    fileprivate static func blocks(in scan: MarkdownScan, code: [NSRange], math: [NSRange]) -> [ExtractedBlock] {
+        let ns = scan.source as NSString
+        func block(_ range: NSRange, _ kind: BlockKind) -> ExtractedBlock {
+            ExtractedBlock(range: range, kind: kind, payload: ns.substring(with: range))
         }
-        var results: [ExtractedBlock] = []
-        let source = nsString as String
-        var lineRanges: [NSRange] = []
-        var idx = 0
-        while idx < nsString.length {
-            let lineRange = nsString.lineRange(for: NSRange(location: idx, length: 0))
-            lineRanges.append(lineRange)
-            idx = NSMaxRange(lineRange)
-        }
+        let candidates = tables(in: scan).map { block($0, .table) }
+            + math.map { block($0, .mathBlock) }
+            + scan.matches(MarkdownRegexes.blockImage, at: scan.images).map { block($0.range, .image) }
+        let mermaid = scan.matches(MarkdownRegexes.mermaidFence, at: scan.fences)
+            .map { block($0.range, .mermaid) }
+        return (candidates.filter { !$0.range.startsInside(ascending: code) } + mermaid)
+            .sorted { $0.range.location < $1.range.location }
+    }
 
-        var i = 0
-        while i < lineRanges.count {
-            let line = nsString.substring(with: lineRanges[i])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if line.hasPrefix("|") && line.hasSuffix("|") && line.count > 1, i + 1 < lineRanges.count {
-                let nextLine = nsString.substring(with: lineRanges[i + 1])
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if isSeparatorLine(nextLine) {
-                    // Found a table starting at i
-                    var j = i + 2
-                    while j < lineRanges.count {
-                        let l = nsString.substring(with: lineRanges[j])
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !(l.hasPrefix("|") && l.hasSuffix("|")) {
-                            break
-                        }
-                        j += 1
-                    }
-                    let startLoc = lineRanges[i].location
-                    let endLoc = NSMaxRange(lineRanges[j - 1])
-                    // Drop trailing newline so the block doesn't include the next paragraph break
-                    var length = endLoc - startLoc
-                    let lastChar = nsString.substring(with: NSRange(location: endLoc - 1, length: 1))
-                    if lastChar == "\n" {
-                        length -= 1
-                    }
-                    let blockRange = NSRange(location: startLoc, length: length)
-                    let payload = nsString.substring(with: blockRange)
-                    results.append(ExtractedBlock(range: blockRange, kind: .table, payload: payload))
-                    i = j
-                    continue
-                }
-            }
-            i += 1
+    /// Contiguous lines that start and end with `|`, the second one being
+    /// a separator row. Without the last row's line break, so the block
+    /// doesn't include the next paragraph break.
+    private static func tables(in scan: MarkdownScan) -> [NSRange] {
+        let ns = scan.source as NSString
+        func line(at location: Int) -> (range: NSRange, text: String) {
+            let range = ns.lineRange(for: NSRange(location: location, length: 0))
+            return (range, ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        _ = source  // silence unused warning
+        func isRow(_ text: String) -> Bool { text.hasPrefix("|") && text.hasSuffix("|") }
+
+        var results: [NSRange] = []
+        var end = 0
+        for start in scan.pipes where start >= end {
+            let header = line(at: start)
+            guard isRow(header.text), header.text.count > 1, NSMaxRange(header.range) < scan.length else { continue }
+            let separator = line(at: NSMaxRange(header.range))
+            guard isSeparatorLine(separator.text) else { continue }
+            end = NSMaxRange(separator.range)
+            while end < scan.length {
+                let row = line(at: end)
+                guard isRow(row.text) else { break }
+                end = NSMaxRange(row.range)
+            }
+            let last = ns.character(at: end - 1) == 0x0A ? end - 1 : end
+            results.append(NSRange(location: header.range.location, length: last - header.range.location))
+        }
         return results
     }
 

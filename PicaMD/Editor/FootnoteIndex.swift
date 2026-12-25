@@ -47,6 +47,8 @@ struct FootnoteIndex: Equatable {
     /// or the next footnote-definition line.
     static func build(from source: String) -> FootnoteIndex {
         let nsSource = source as NSString
+        // Most documents have none; this runs on every edit.
+        guard nsSource.range(of: "[^", options: .literal).location != NSNotFound else { return .empty }
         let fullRange = NSRange(location: 0, length: nsSource.length)
         let code = codeRanges(in: source)
         func inCode(_ location: Int) -> Bool {

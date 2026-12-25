@@ -84,10 +84,6 @@ final class ReflowLayoutDelegate: NSObject, @preconcurrency NSLayoutManagerDeleg
         pendingEdits = nil
     }
 
-    func invalidateFontCache() {
-        spaceWidthCache.removeAll()
-    }
-
     /// How a control character is typeset in reflow.
     private enum SoftKind { case structural, space, zeroWidth }
 

@@ -25,14 +25,44 @@ struct TextStats: Equatable, Sendable {
     /// superseded stops early instead of running to the end.
     static func compute(_ text: String, isCancelled: () -> Bool) -> TextStats? {
         var stats = TextStats()
-        stats.characters = text.count
         guard !text.isEmpty else { return stats }
-        var newlines = 0
-        for unit in text.utf16 where unit == 0x0A { newlines += 1 }
-        stats.lines = newlines + 1
-        guard let words = visibleWordCount(in: text, isCancelled: isCancelled) else { return nil }
+        let scan = MarkdownScan(text)
+        (stats.characters, stats.lines) = charactersAndLines(in: scan.source as NSString)
+        guard let words = visibleWordCount(in: scan, isCancelled: isCancelled) else { return nil }
         stats.words = words
         return stats
+    }
+
+    /// `String.count` and the number of lines. A Character can only hold
+    /// more than one of the units below 0x300 or the common punctuation,
+    /// symbols and Han characters as "\r\n"; only lines with anything else
+    /// (combining marks, emoji, other scripts) go through the segmentation,
+    /// which is slow and never joins text across a line feed.
+    static func charactersAndLines(in ns: NSString) -> (characters: Int, lines: Int) {
+        let n = ns.length
+        var units = [unichar](repeating: 0, count: n)
+        ns.getCharacters(&units, range: NSRange(location: 0, length: n))
+        var characters = 0, lines = 1
+        var lineStart = 0, pairs = 0
+        var isPlain = true
+        for i in 0...n {
+            if i < n {
+                switch units[i] {
+                case 0..<0x300, 0x2010...0x2027, 0x2030...0x205E, 0x20A0...0x20BF, 0x4E00...0x9FFF: break
+                default: isPlain = false
+                }
+                guard units[i] == 0x0A else { continue }
+                lines += 1
+                if i > 0, units[i - 1] == 0x0D { pairs += 1 }
+            }
+            let end = min(i + 1, n)
+            characters += isPlain ? end - lineStart
+                : ns.substring(with: NSRange(location: lineStart, length: end - lineStart)).count
+                    + (end - lineStart >= 2 && units[end - 1] == 0x0A && units[end - 2] == 0x0D ? 1 : 0)
+            lineStart = end
+            isPlain = true
+        }
+        return (characters - pairs, lines)
     }
 
     /// `- [ ] ` / `1. [x] ` boxes: rendered as checkboxes, so "[x]" is
@@ -66,63 +96,49 @@ struct TextStats: Equatable, Sendable {
     /// characters with at least one letter or digit: list bullets, table
     /// pipes and rules are runs of punctuation and do not count.
     ///
-    /// Cost: one pass per pattern plus two arrays the size of the
-    /// document, about what a highlight of the whole file costs. Callers
-    /// run it debounced and off the main actor.
+    /// Callers run it debounced and off the main actor.
     static func visibleWordCount(in source: String) -> Int {
-        visibleWordCount(in: source, isCancelled: { false })!
+        visibleWordCount(in: MarkdownScan(source), isCancelled: { false })!
     }
 
     /// As above; nil once `isCancelled` reports true between passes.
-    static func visibleWordCount(in source: String, isCancelled: () -> Bool) -> Int? {
-        let ns = source as NSString
-        let n = ns.length
-        guard n > 0 else { return 0 }
-        let full = NSRange(location: 0, length: n)
-
-        var skipped = [Bool](repeating: false, count: n)
-        for regex in [MarkdownRegexes.frontmatter, MarkdownRegexes.fencedCode,
-                      MarkdownRegexes.mathBlock, taskMarker, orderedListMarker, footnoteLabel] {
-            if isCancelled() { return nil }
-            for m in regex.matches(in: source, range: full) {
-                for i in m.range.location..<min(NSMaxRange(m.range), n) { skipped[i] = true }
+    private static func visibleWordCount(in scan: MarkdownScan, isCancelled: () -> Bool) -> Int? {
+        guard scan.length > 0 else { return 0 }
+        let full = NSRange(location: 0, length: scan.length)
+        var skipped = [Bool](repeating: false, count: scan.length)
+        func skip(_ matches: [NSTextCheckingResult]) {
+            for m in matches {
+                for i in m.range.location..<NSMaxRange(m.range) { skipped[i] = true }
             }
         }
+        skip(scan.matches(MarkdownRegexes.frontmatter, at: [0]))
+        skip(scan.matches(MarkdownRegexes.fencedCode, at: scan.fences))
+        skip(scan.matches(MarkdownRegexes.mathBlock, at: scan.math))
+        if isCancelled() { return nil }
+        for regex in [taskMarker, orderedListMarker] {
+            skip(regex.matches(in: scan.source, range: full))
+            if isCancelled() { return nil }
+        }
+        skip(scan.matches(footnoteLabel, at: scan.offsets(of: "[")[0]))
 
+        let visible = DocumentSearch.visibleText(in: scan)
         if isCancelled() { return nil }
-        let visible = DocumentSearch.visibleText(from: source)
-        if isCancelled() { return nil }
+        let text = visible.text as NSString
+        var units = [unichar](repeating: 0, count: text.length)
+        text.getCharacters(&units, range: NSRange(location: 0, length: text.length))
         var count = 0
-        var inToken = false
         var tokenHasContent = false
-        var index = 0
-        for unit in visible.text.utf16 {
-            defer { index += 1 }
-            let isSpace: Bool
-            let isContent: Bool
-            if skipped[visible.map[index]] {
-                isSpace = true
-                isContent = false
-            } else if let scalar = Unicode.Scalar(unit) {
-                isSpace = CharacterSet.whitespacesAndNewlines.contains(scalar)
-                isContent = !isSpace && CharacterSet.alphanumerics.contains(scalar)
-            } else {
+        for (index, unit) in units.enumerated() {
+            if skipped[visible.map[index]] || CharacterClass.isSpace(unit) {
+                if tokenHasContent { count += 1 }
+                tokenHasContent = false
+            } else if CharacterClass.isAlphanumeric(unit) || (0xD800...0xDFFF).contains(unit) {
                 // Half of a surrogate pair: letters outside the BMP and
                 // emoji. Count them as content.
-                isSpace = false
-                isContent = true
-            }
-            if isSpace {
-                if inToken && tokenHasContent { count += 1 }
-                inToken = false
-                tokenHasContent = false
-            } else {
-                inToken = true
-                if isContent { tokenHasContent = true }
+                tokenHasContent = true
             }
         }
-        if inToken && tokenHasContent { count += 1 }
-        return count
+        return tokenHasContent ? count + 1 : count
     }
 
     /// 1-based line numbers for ascending UTF-16 `offsets`, in one pass.

@@ -7,17 +7,8 @@ import WebKit
 /// writeable cache directory at first use, and loaded via `loadFileURL`
 /// so the editor renders math offline — no CDN dependency.
 final class MathBlockView: WebViewBlockView {
-    override func htmlForBlock() -> String {
-        // The base class calls into htmlForBlock() for its string-based
-        // path, but for math we override loadIntoWebView() instead so
-        // we can use loadFileURL with the staged cache directory.
-        ""
-    }
-
-    override func loadIntoWebView(_ webView: WKWebView, isDark: Bool) -> Bool {
+    override func page(isDark: Bool) -> (html: String, folder: URL) {
         MathRenderingBundle.ensureInstalled()
-        let cacheDir = MathRenderingBundle.cacheDir
-        installHeightHandler()
 
         // Strip `$$` fences from the source. Order matters here: the
         // mathBlock regex ends with `\s*$` which can include the trailing
@@ -29,25 +20,9 @@ final class MathBlockView: WebViewBlockView {
         if content.hasSuffix("$$") { content = String(content.dropLast(2)) }
         content = content.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // VoiceOver: expose the LaTeX source so assistive tech can read it.
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityValue(content)
-
-        let escaped = content
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "`", with: "\\`")
-            .replacingOccurrences(of: "$", with: "\\$")
-            // Defeat the HTML tokeniser's `</script>` end-tag detection.
-            // `\(escaped)` is interpolated into a JS template literal inside
-            // a <script> element; a doc containing `</script>` would otherwise
-            // close the tag early and execute arbitrary injected HTML/JS.
-            // `<\/` is a no-op escape in JS strings (yields `/`) but the HTML
-            // parser no longer sees a candidate end-tag.
-            .replacingOccurrences(of: "</", with: "<\\/")
-
-        let bg = isDark ? "#1d1d1f" : "#fafafa"
-        let fg = isDark ? "#e0e0e0" : "#1a1a1a"
+        setAccessibilitySource(content)
+        let escaped = Self.templateLiteral(content)
+        let (bg, fg) = Self.pageColors(isDark: isDark)
 
         let html = """
         <!DOCTYPE html>
@@ -92,18 +67,6 @@ final class MathBlockView: WebViewBlockView {
         </body></html>
         """
 
-        // Stage the per-block HTML alongside the KaTeX assets so
-        // loadFileURL's allowingReadAccessTo covers everything.
-        let htmlURL = cacheDir.appendingPathComponent("math-\(stagingID).html")
-        do {
-            try html.write(to: htmlURL, atomically: true, encoding: .utf8)
-            stagedFileURL = htmlURL   // so WebViewBlockView.deinit can delete it
-            webView.loadFileURL(htmlURL, allowingReadAccessTo: cacheDir)
-            return true
-        } catch {
-            NSLog("PicaMD: failed to stage math HTML: \(error)")
-            webView.loadHTMLString(html, baseURL: nil)
-            return true
-        }
+        return (html, MathRenderingBundle.cacheDir)
     }
 }

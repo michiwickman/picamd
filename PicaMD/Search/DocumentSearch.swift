@@ -179,9 +179,11 @@ enum DocumentSearch {
             guard ns.rangeOfCharacter(from: .newlines, options: [], range: range).location != NSNotFound else {
                 return true
             }
-            let breaks = soft ?? ReflowClassifier.softNewlineOffsets(
-                in: source, blocks: BlockExtractor.extract(from: source),
-                protectedRanges: CheckboxOverlayManager.protectedRanges(in: source))
+            let breaks = soft ?? {
+                let structure = MarkdownStructure(source)
+                return ReflowClassifier.softNewlineOffsets(
+                    in: source, blocks: structure.blocks, protectedRanges: structure.codeAndMath)
+            }()
             soft = breaks
             for i in range.location..<NSMaxRange(range) where ns.character(at: i) == 0x0A /* \n */ {
                 if !breaks.contains(i) { return false }
@@ -258,17 +260,22 @@ enum DocumentSearch {
     }
 
     static func visibleText(from source: String) -> VisibleText {
+        visibleText(in: MarkdownScan(source))
+    }
+
+    static func visibleText(in scan: MarkdownScan) -> VisibleText {
+        let source = scan.source
         let ns = source as NSString
-        let n = ns.length
+        let n = scan.length
         guard n > 0 else { return VisibleText(text: "", map: [], source: source) }
-        let full = NSRange(location: 0, length: n)
 
         // Regions shown verbatim — nothing inside them is concealed.
         var verbatim = [Bool](repeating: false, count: n)
-        for regex in [MarkdownRegexes.fencedCode, MarkdownRegexes.mathBlock, MarkdownRegexes.frontmatter] {
-            for m in regex.matches(in: source, range: full) {
-                for i in m.range.location..<min(NSMaxRange(m.range), n) { verbatim[i] = true }
-            }
+        let regions = scan.matches(MarkdownRegexes.fencedCode, at: scan.fences)
+            + scan.matches(MarkdownRegexes.mathBlock, at: scan.math)
+            + scan.matches(MarkdownRegexes.frontmatter, at: [0])
+        for m in regions {
+            for i in m.range.location..<NSMaxRange(m.range) { verbatim[i] = true }
         }
 
         var hidden = [Bool](repeating: false, count: n)
@@ -276,11 +283,8 @@ enum DocumentSearch {
             guard r.location != NSNotFound, r.length > 0 else { return }
             for i in r.location..<min(NSMaxRange(r), n) { hidden[i] = true }
         }
-        func each(_ regex: NSRegularExpression, _ body: (NSTextCheckingResult) -> Void) {
-            for m in regex.matches(in: source, range: full)
-            where m.range.location < n && !verbatim[m.range.location] {
-                body(m)
-            }
+        func each(_ regex: NSRegularExpression, _ candidates: [Int], _ body: (NSTextCheckingResult) -> Void) {
+            for m in scan.matches(regex, at: candidates) where !verbatim[m.range.location] { body(m) }
         }
         /// Hide a symmetric delimiter pair: group 1 opens, the same number
         /// of characters closes at the end of the match.
@@ -290,15 +294,15 @@ enum DocumentSearch {
             hide(NSRange(location: NSMaxRange(m.range) - open.length, length: open.length))
         }
 
-        each(MarkdownRegexes.heading) { m in hide(m.range(at: 1)); hide(m.range(at: 2)) }
-        each(MarkdownRegexes.blockquote) { m in hide(m.range(at: 1)) }
-        for regex in [MarkdownRegexes.bold, MarkdownRegexes.italic, MarkdownRegexes.strikethrough,
-                      MarkdownRegexes.highlight, MarkdownRegexes.inlineCode, MarkdownRegexes.mathInline] {
-            each(regex, hideDelimiters)
-        }
-        // `***x***`: the bold pass hides the outer `**`; the inner single
-        // markers are concealed by the highlighter's bold-italic branch.
-        each(MarkdownRegexes.bold) { m in
+        each(MarkdownRegexes.heading, scan.headings) { m in hide(m.range(at: 1)); hide(m.range(at: 2)) }
+        each(MarkdownRegexes.blockquote, scan.quotes) { m in hide(m.range(at: 1)) }
+
+        let offsets = scan.offsets(of: "*_~=`$![")
+        let emphasis = (offsets[0] + offsets[1]).sorted()
+        each(MarkdownRegexes.bold, emphasis) { m in
+            hideDelimiters(m)
+            // `***x***`: the inner single markers are concealed by the
+            // highlighter's bold-italic branch.
             let inner = m.range(at: 2)
             guard inner.length >= 2 else { return }
             let first = ns.character(at: inner.location)
@@ -308,22 +312,27 @@ enum DocumentSearch {
                 hide(NSRange(location: NSMaxRange(inner) - 1, length: 1))
             }
         }
+        each(MarkdownRegexes.italic, emphasis, hideDelimiters)
+        each(MarkdownRegexes.strikethrough, offsets[2], hideDelimiters)
+        each(MarkdownRegexes.highlight, offsets[3], hideDelimiters)
+        each(MarkdownRegexes.inlineCode, offsets[4], hideDelimiters)
+        each(MarkdownRegexes.mathInline, offsets[5], hideDelimiters)
         // Links / images: keep only the label.
-        each(MarkdownRegexes.link) { m in
+        each(MarkdownRegexes.link, (offsets[6] + offsets[7]).sorted()) { m in
             let label = m.range(at: 2)
             hide(NSRange(location: m.range.location, length: label.location - m.range.location))
             hide(NSRange(location: NSMaxRange(label), length: NSMaxRange(m.range) - NSMaxRange(label)))
         }
 
-        var plain = [unichar]()
+        var plain = [unichar](repeating: 0, count: n)
+        ns.getCharacters(&plain, range: NSRange(location: 0, length: n))
         var map = [Int]()
-        plain.reserveCapacity(n)
         map.reserveCapacity(n)
         for i in 0..<n where !hidden[i] {
-            plain.append(ns.character(at: i))
+            plain[map.count] = plain[i]
             map.append(i)
         }
-        return VisibleText(text: String(utf16CodeUnits: plain, count: plain.count), map: map, source: source)
+        return VisibleText(text: String(utf16CodeUnits: plain, count: map.count), map: map, source: source)
     }
 
     // MARK: - Replace

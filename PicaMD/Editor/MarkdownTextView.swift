@@ -111,7 +111,6 @@ struct MarkdownTextView: NSViewRepresentable {
             let location = initialSelection.location
             DispatchQueue.main.async { binding.wrappedValue = location }
         }
-        context.coordinator.isDark = textView.effectiveAppearance.isDark
         context.coordinator.highlighter.theme = theme
         applyTheme(theme, to: scrollView, textView: textView, restyleText: true)
 
@@ -176,7 +175,6 @@ struct MarkdownTextView: NSViewRepresentable {
 
         context.coordinator.installTableCellEditing()
         context.coordinator.applyHighlightingNow()
-        context.coordinator.startObservingAppearance()
 
         return scrollView
     }
@@ -184,7 +182,7 @@ struct MarkdownTextView: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
 
-        if textView.string != text {
+        if !textView.text.isIdentical(to: text) {
             let selection = textView.selectedRange()
             // A running theme sweep holds ranges into the old text.
             context.coordinator.cancelProgressiveHighlight()
@@ -201,11 +199,6 @@ struct MarkdownTextView: NSViewRepresentable {
             context.coordinator.applyHighlightingNow()
             context.coordinator.scheduleSearchRefresh()
         }
-
-        // The editor's colours come from the user's palette, not from the
-        // system Light/Dark setting, so an appearance flip needs no
-        // re-highlight (it used to trigger one for no visual change).
-        context.coordinator.isDark = scrollView.effectiveAppearance.isDark
 
         // Live theme update. Markup structure is unchanged — only colours
         // and fonts — so repaint progressively (viewport first, rest in
@@ -352,7 +345,6 @@ struct MarkdownTextView: NSViewRepresentable {
         /// every edit, the ordinal does not.
         private var editingTableOrdinal: Int?
         let fileWatcher = FileWatcher()
-        var isDark: Bool = false
         var lastConsumedJumpToken: EditorJumpToken?
         /// Mirror of the parent view's mode flags. Stored on the
         /// coordinator so `textViewDidChangeSelection` (which runs on
@@ -366,7 +358,6 @@ struct MarkdownTextView: NSViewRepresentable {
         /// times/second; we only need to recompute which math/mermaid
         /// blocks should be live-rendered after the user stops moving.
         private var liveSetRefreshTask: Task<Void, Never>?
-        private var appearanceObservation: NSKeyValueObservation?
         private var lastDocumentURL: URL?
         private var pendingReloadAlert: Bool = false
         /// Token for the per-window close observer that unregisters the
@@ -414,7 +405,6 @@ struct MarkdownTextView: NSViewRepresentable {
         }
 
         deinit {
-            appearanceObservation?.invalidate()
             NotificationCenter.default.removeObserver(self)
         }
 
@@ -602,7 +592,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 return
             }
             let text: String
-            if let cache = metaLineCache, cache.source == source {
+            if let cache = metaLineCache, cache.source.isIdentical(to: source) {
                 text = cache.text
             } else {
                 let heading = FrontmatterMetaLine.firstH1(in: source, from: NSMaxRange(block),
@@ -637,10 +627,15 @@ struct MarkdownTextView: NSViewRepresentable {
         }
 
         @objc func scrollDidChange(_ note: Notification) {
-            // Cheap: just slide the existing overlay frames to follow the
-            // glyph rects. Runs every tick during scroll.
-            blockManager?.reposition()
-            checkboxManager?.reposition()
+            // The overlays are subviews of the text and scroll with it.
+            // Their frames are off only between an edit and the pass that
+            // follows it.
+            if textMovedSinceLastPass {
+                blockManager?.reposition()
+                checkboxManager?.reposition()
+                textMovedSinceLastPass = false
+            }
+            checkboxManager?.visibleTextChanged()
 
             // Expensive: re-evaluate which math/mermaid blocks should be
             // live-rendered (real WKWebView) vs placeholder. Debounce so
@@ -690,7 +685,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 fileWatcher.noteSelfWrite()   // no payload to match — assume ours
                 return
             }
-            if currentTextMirror.withLock({ $0 }) == writtenText {
+            if currentTextMirror.withLock({ $0 }).isIdentical(to: writtenText) {
                 fileWatcher.noteSelfWrite()   // our save — suppress the next vnode event
                 if let previous = note.userInfo?[MarkdownDocument.willWriteConvertedFromKey] as? String {
                     Task { @MainActor [weak self] in
@@ -756,19 +751,6 @@ struct MarkdownTextView: NSViewRepresentable {
             }
         }
 
-        func startObservingAppearance() {
-            guard let textView = textView else { return }
-            appearanceObservation = textView.observe(\.effectiveAppearance, options: [.new]) { [weak self] view, _ in
-                Task { @MainActor in
-                    guard let self = self else { return }
-                    let nowDark = view.effectiveAppearance.isDark
-                    // Tracked for completeness only: the palette, not the
-                    // system appearance, decides every editor colour.
-                    self.isDark = nowDark
-                }
-            }
-        }
-
         /// Typing right after concealed markup (the folded front matter's
         /// last line break, a hidden rule) would inherit its invisible
         /// font and colour until the next highlight pass; type in the
@@ -796,9 +778,13 @@ struct MarkdownTextView: NSViewRepresentable {
             return visible
         }
 
+        /// Set by an edit, cleared once the overlays are back in place.
+        private var textMovedSinceLastPass = false
+
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
-            let str = textView.string
+            textMovedSinceLastPass = true
+            let str = textView.text
             writeBinding(str, undoManager: textView.undoManager)
             currentTextMirror.withLock { $0 = str }
             scheduleHighlight(delay: EditorTiming.highlightDebounceMs)
@@ -933,12 +919,11 @@ struct MarkdownTextView: NSViewRepresentable {
             applyHighlightingNow()
 
             // 2. Sweep the remainder in background-yielded chunks.
-            let source = textView.string
-            let (blocks, taskMatches, _) = textDerivedScans(for: source)
+            let source = textView.text
+            let blocks = highlighter.structure(of: source).blocks
             let heights = blockManager?.desiredHeights(for: blocks) ?? [:]
             let chunkSize = EditorBuffer.progressiveChunkChars
             let cursor = textView.selectedRange()
-            let dark = isDark
             let focus = focusMode
             let ns = source as NSString
 
@@ -962,13 +947,11 @@ struct MarkdownTextView: NSViewRepresentable {
                     if chunk.length > 0 {
                         self.highlighter.highlight(
                             textStorage: storage,
-                            isDark: dark,
                             cursorRange: cursor,
                             blocks: blocks,
                             blockHeights: heights,
                             viewportRange: chunk,
-                            focusMode: focus,
-                            taskMatches: taskMatches
+                            focusMode: focus
                         )
                     }
                     loc = end
@@ -1012,7 +995,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 // Push frontmatter title + tags + body preview to
                 // Spotlight so PicaMD-known files show up with smart
                 // metadata instead of the generic plain-text snippet.
-                SpotlightIndexer.index(url: url, source: textView.string)
+                SpotlightIndexer.index(url: url, source: textView.text)
                 // Tell the MCP-sidecar (`picamd-mcp`) the user has
                 // this document open. It shows up in the sidecar's
                 // `workspace.openDocuments` tool result so Claude Code
@@ -1024,15 +1007,14 @@ struct MarkdownTextView: NSViewRepresentable {
                 installWindowCloseObserverIfNeeded(for: textView)
             }
 
-            let source = textView.string
-            let textChanged = scanCacheSource != source
-            // Block extraction, task-list matches and protected ranges are
-            // all full-document scans derived purely from the text. They
-            // can't change unless the text changes, so memoise them by
-            // source — a cursor move (the 16 ms-debounced hot path) reuses
-            // the cache instead of re-scanning the whole document three
-            // more times.
-            let (blocks, taskMatches, protectedRanges) = textDerivedScans(for: source)
+            let source = textView.text
+            let textChanged = !(lastSource?.isIdentical(to: source) ?? false)
+            if textChanged {
+                lastSource = source
+                scanCacheSoftNewlinesValid = false
+            }
+            let structure = highlighter.structure(of: source)
+            let blocks = structure.blocks
 
             // Refresh footnote-tooltip index so hover-popovers stay in
             // sync with the source — only when the text changed, not on
@@ -1059,39 +1041,40 @@ struct MarkdownTextView: NSViewRepresentable {
             guard let width = blockManager?.resolvedContentWidth() else {
                 highlighter.highlight(
                     textStorage: storage,
-                    isDark: isDark,
                     cursorRange: cursor,
                     blocks: blocks,
                     blockHeights: [:],
                     viewportRange: nil,
                     focusMode: focusMode,
-                    taskMatches: taskMatches
+                    source: source
                 )
                 checkboxManager?.theme = highlighter.theme
-                checkboxManager?.update(matches: taskMatches,
+                checkboxManager?.update(matches: structure.tasks,
                                         cursorActiveRanges: [cursor],
-                                        protectedRanges: protectedRanges)
-                updateFrontmatterMetaLine(source: source, protectedRanges: protectedRanges)
+                                        protectedRanges: structure.codeAndMath)
+                updateFrontmatterMetaLine(source: source, protectedRanges: structure.codeAndMath)
                 return
             }
 
             // A width change invalidates EVERY reserved band, not just the
             // on-screen ones: the band is written per viewport slice, but
             // `reposition()` and `draw()` use the current width for every
-            // block in the document. Scrolling never re-highlights, so
-            // without this sweep an off-screen table keeps a band measured
-            // at the old width until the caret happens to visit it — which
-            // is exactly the "click into the table and it fixes itself"
-            // behaviour. Quantised so sub-pixel jitter can't retrigger it.
+            // block in the document. Without this an off-screen table keeps
+            // a band measured at the old width until the caret happens to
+            // visit it — which is exactly the "click into the table and it
+            // fixes itself" behaviour. Only the bands: the rest of the text
+            // looks the same at any width. Quantised so sub-pixel jitter
+            // can't retrigger it.
             // Also catches sidebar toggles, full-screen and scroller changes,
             // which resize the container without a frame notification here.
             let quantisedWidth = Int(width.rounded())
+            let heights = blockManager?.desiredHeights(for: blocks) ?? [:]
             if quantisedWidth != lastSweptWidth {
                 lastSweptWidth = quantisedWidth
-                needsFullHighlight = true
+                _ = highlighter.reserveBlockHeights(textStorage: storage, cursor: cursor,
+                                                    blocks: blocks, blockHeights: heights)
+                textMovedSinceLastPass = true
             }
-
-            let heights = blockManager?.desiredHeights(for: blocks) ?? [:]
 
             // Incremental highlight: only re-attribute the visible viewport
             // (plus a generous buffer) on edits/cursor-moves. Off-screen
@@ -1102,58 +1085,36 @@ struct MarkdownTextView: NSViewRepresentable {
             let viewport = needsFullHighlight ? nil : computeViewportCharRange()
             needsFullHighlight = false
 
-            highlighter.highlight(
+            let restyled = highlighter.highlight(
                 textStorage: storage,
-                isDark: isDark,
                 cursorRange: cursor,
                 blocks: blocks,
                 blockHeights: heights,
                 viewportRange: viewport,
                 focusMode: focusMode,
-                taskMatches: taskMatches
+                source: source
             )
-            blockManager?.update(blocks: blocks, cursorActiveRanges: [cursor])
+            blockManager?.update(blocks: blocks, cursorActiveRanges: [cursor],
+                                 textMoved: restyled || textMovedSinceLastPass)
 
             // Inline-checkbox overlays. `protectedRanges` keeps clickable
             // checkboxes off `- [ ]` lines inside ``` code or $$ math —
             // a click there would mutate the user's documented source.
             checkboxManager?.theme = highlighter.theme
-            checkboxManager?.update(matches: taskMatches,
+            checkboxManager?.update(matches: structure.tasks,
                                     cursorActiveRanges: [cursor],
-                                    protectedRanges: protectedRanges)
-            updateFrontmatterMetaLine(source: source, protectedRanges: protectedRanges)
+                                    protectedRanges: structure.codeAndMath)
+            updateFrontmatterMetaLine(source: source, protectedRanges: structure.codeAndMath)
+            textMovedSinceLastPass = false
         }
 
-        /// Memoised text-derived scans (block overlays, task-list
-        /// checkboxes, protected code/math ranges). Keyed on source
-        /// identity so a cursor move reuses the cache; a text edit
-        /// recomputes. See `textDerivedScans(for:)`.
-        private var scanCacheSource: String?
-        private var scanCacheBlocks: [ExtractedBlock] = []
-        private var scanCacheTaskMatches: [TaskListMatch] = []
-        private var scanCacheProtected: [NSRange] = []
-        /// Reflow classification of `scanCacheSource`. Computed lazily and
+        /// The text the last pass saw.
+        private var lastSource: String?
+        /// Reflow classification of `lastSource`. Computed lazily and
         /// only while reflow is on — with the mode off (the default) the
         /// classifier would run on every edit for a result nobody reads.
         private(set) var scanCacheSoftNewlines: Set<Int> = []
         private var scanCacheSoftNewlinesValid = false
-
-        private func textDerivedScans(
-            for source: String
-        ) -> ([ExtractedBlock], [TaskListMatch], [NSRange]) {
-            if scanCacheSource == source {
-                return (scanCacheBlocks, scanCacheTaskMatches, scanCacheProtected)
-            }
-            let blocks = BlockExtractor.extract(from: source)
-            let matches = CheckboxOverlayManager.extractMatches(from: source)
-            let protectedRanges = CheckboxOverlayManager.protectedRanges(in: source)
-            scanCacheSource = source
-            scanCacheBlocks = blocks
-            scanCacheTaskMatches = matches
-            scanCacheProtected = protectedRanges
-            scanCacheSoftNewlinesValid = false
-            return (blocks, matches, protectedRanges)
-        }
 
         /// Push the current soft-newline classification into the layout
         /// delegate and, if it actually changed, throw away the cached
@@ -1184,8 +1145,9 @@ struct MarkdownTextView: NSViewRepresentable {
                 // classifier needs exactly the block and protected ranges
                 // the scans computed, and must never grow into a second,
                 // subtly divergent markdown parser.
+                let structure = highlighter.structure(of: source)
                 scanCacheSoftNewlines = ReflowClassifier.softNewlineOffsets(
-                    in: source, blocks: scanCacheBlocks, protectedRanges: scanCacheProtected
+                    in: source, blocks: structure.blocks, protectedRanges: structure.codeAndMath
                 )
                 scanCacheSoftNewlinesValid = true
             }
@@ -1260,8 +1222,8 @@ struct MarkdownTextView: NSViewRepresentable {
         }
 
         private func tableBlock(atOrdinal ordinal: Int) -> ExtractedBlock? {
-            guard let source = textView?.string else { return nil }
-            let tables = BlockExtractor.extract(from: source).filter { $0.kind == .table }
+            guard let source = textView?.text else { return nil }
+            let tables = highlighter.structure(of: source).blocks.filter { $0.kind == .table }
             guard ordinal >= 0, ordinal < tables.count else { return nil }
             return tables[ordinal]
         }
@@ -1273,9 +1235,9 @@ struct MarkdownTextView: NSViewRepresentable {
                 return
             }
             guard let cell = cellFor(row: row, col: col, in: parsed) else { return }
-            let source = textView?.string ?? ""
+            let source = textView?.text ?? ""
             editingTableOrdinal = tableOrdinal(of: block,
-                                               in: BlockExtractor.extract(from: source))
+                                               in: highlighter.structure(of: source).blocks)
             // A table wider than the column scrolls sideways; bring a partly
             // hidden cell fully into view before the editor covers it.
             view.scrollColumnToVisible(col)
@@ -1521,7 +1483,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 return
             }
 
-            let source = tv.string
+            let source = tv.text
             let matches: [NSRange]
             if options.ignoreFormatting {
                 matches = DocumentSearch.matches(in: visibleText(for: source), query: query, options: options)
@@ -1555,7 +1517,7 @@ struct MarkdownTextView: NSViewRepresentable {
         private var visibleTextCache: (source: String, visible: DocumentSearch.VisibleText)?
 
         private func visibleText(for source: String) -> DocumentSearch.VisibleText {
-            if let cache = visibleTextCache, cache.source == source { return cache.visible }
+            if let cache = visibleTextCache, cache.source.isIdentical(to: source) { return cache.visible }
             let visible = DocumentSearch.visibleText(from: source)
             visibleTextCache = (source, visible)
             return visible
@@ -1686,17 +1648,9 @@ struct MarkdownTextView: NSViewRepresentable {
         }
 
         private func computeViewportCharRange() -> NSRange? {
-            guard let textView = textView,
-                  let layoutManager = textView.layoutManager,
-                  let textContainer = textView.textContainer else {
-                return nil
-            }
-            let visibleRect = textView.visibleRect
-            // Empty visible rect means the view hasn't laid out yet -
-            // fall back to full doc.
-            guard visibleRect.height > 0 else { return nil }
-            let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
-            let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            // Nothing visible means the view hasn't laid out yet: fall back
+            // to the whole document.
+            guard let textView, let charRange = textView.characterRange(screensAround: 0) else { return nil }
             let total = textView.textStorage?.length ?? 0
             // Buffer covers any inline-markup or block boundary that
             // crosses the viewport edge in real-world docs.
@@ -1708,8 +1662,7 @@ struct MarkdownTextView: NSViewRepresentable {
     }
 }
 
-extension NSAppearance {
-    var isDark: Bool {
-        bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    }
+private extension NSTextView {
+    /// The text without a copy per call, where the view can offer that.
+    var text: String { (self as? PicaMDTextView)?.documentText ?? string }
 }

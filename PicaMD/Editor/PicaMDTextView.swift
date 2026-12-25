@@ -26,6 +26,32 @@ final class PicaMDTextView: NSTextView {
         UserDefaults.standard.bool(forKey: EditorPreferences.autoPairKey)
     }
 
+    // MARK: - The text as one value
+
+    /// `string`, but the same String until the next edit. `string` copies
+    /// the text on every call; keeping those copies (document, save check,
+    /// scan caches) held a long document in memory many times over, and
+    /// comparing two of them means reading both to the end.
+    var documentText: String {
+        if let snapshot { return snapshot }
+        if !observesEdits {
+            observesEdits = true
+            NotificationCenter.default.addObserver(self, selector: #selector(storageWillProcessEditing(_:)),
+                                                   name: NSTextStorage.willProcessEditingNotification,
+                                                   object: textStorage)
+        }
+        let text = string
+        snapshot = text
+        return text
+    }
+
+    private var snapshot: String?
+    private var observesEdits = false
+
+    @objc private func storageWillProcessEditing(_ note: Notification) {
+        if textStorage?.editedMask.contains(.editedCharacters) ?? true { snapshot = nil }
+    }
+
     // MARK: - Find-bar match highlighting
 
     /// Match ranges from the find bar, in document order. Drawn as

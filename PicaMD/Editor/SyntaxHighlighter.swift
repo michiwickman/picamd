@@ -21,29 +21,15 @@ final class SyntaxHighlighter {
         return p
     }
 
-    /// Memoised full-document block-structure scan (fenced code, math
-    /// blocks, frontmatter). These three regexes are inherently O(n) over
-    /// the whole document — re-running them on every cursor move (which
-    /// can't change block structure) was the dominant typing-latency cost
-    /// on large docs. Keyed on source identity; a text edit recomputes.
-    private var blockScanSource: String?
-    private var blockScanCode: [NSRange] = []
-    private var blockScanMath: [NSRange] = []
-    private var blockScanFrontmatter: [NSRange] = []
+    /// The last text and what was derived from it: a caret move or a
+    /// scroll leaves the text alone and must not scan it again.
+    private var scanned: (source: String, structure: MarkdownStructure)?
 
-    private func blockRangesScan(for source: String,
-                                  fullRange: NSRange) -> ([NSRange], [NSRange], [NSRange]) {
-        if blockScanSource == source {
-            return (blockScanCode, blockScanMath, blockScanFrontmatter)
-        }
-        let code = collect(Self.fencedCodeRegex, in: source, range: fullRange).map(\.range)
-        let math = collect(Self.mathBlockRegex, in: source, range: fullRange).map(\.range)
-        let front = collect(Self.frontmatterRegex, in: source, range: fullRange).map(\.range)
-        blockScanSource = source
-        blockScanCode = code
-        blockScanMath = math
-        blockScanFrontmatter = front
-        return (code, math, front)
+    func structure(of source: String) -> MarkdownStructure {
+        if let scanned, scanned.source.isIdentical(to: source) { return scanned.structure }
+        let structure = MarkdownStructure(source)
+        scanned = (source, structure)
+        return structure
     }
 
     /// The front matter block the last pass collapsed to the meta line,
@@ -106,17 +92,12 @@ final class SyntaxHighlighter {
     }
 
     // Patterns shared with BlockExtractor live in MarkdownRegexes.
-    private static var fencedCodeRegex: NSRegularExpression { MarkdownRegexes.fencedCode }
     private static var headingRegex: NSRegularExpression { MarkdownRegexes.heading }
     private static var blockquoteRegex: NSRegularExpression { MarkdownRegexes.blockquote }
     private static let listRegex = try! NSRegularExpression(
         pattern: #"^([ \t]*)([-*+]|\d+\.)([ \t]+)"#,
         options: [.anchorsMatchLines]
     )
-    // Task-list extraction now lives in `CheckboxOverlayManager.extractMatches(from:)`
-    // — used by both this highlighter (for concealment + strike-through)
-    // and the overlay manager (for view placement) so they can never
-    // disagree on which lines have checkboxes.
     private static var boldRegex: NSRegularExpression { MarkdownRegexes.bold }
     private static var italicRegex: NSRegularExpression { MarkdownRegexes.italic }
     private static var inlineCodeRegex: NSRegularExpression { MarkdownRegexes.inlineCode }
@@ -128,8 +109,6 @@ final class SyntaxHighlighter {
         options: [.anchorsMatchLines]
     )
     private static var mathInlineRegex: NSRegularExpression { MarkdownRegexes.mathInline }
-    private static var mathBlockRegex: NSRegularExpression { MarkdownRegexes.mathBlock }
-    private static var frontmatterRegex: NSRegularExpression { MarkdownRegexes.frontmatter }
     private static let footnoteRefRegex = try! NSRegularExpression(
         pattern: #"\[\^([^\]]+)\]"#,
         options: []
@@ -170,107 +149,79 @@ final class SyntaxHighlighter {
         pattern: #"<!--[\s\S]*?-->"#,
         options: []
     )
-    private static var imageRegex: NSRegularExpression { MarkdownRegexes.inlineImage }
-    private static var mermaidFenceRegex: NSRegularExpression { MarkdownRegexes.mermaidFence }
 
+    /// - Returns: whether any attribute changed.
+    @discardableResult
     func highlight(
         textStorage: NSTextStorage,
-        isDark: Bool,
+        // Unused: the palette, not the system appearance, decides every colour.
+        isDark: Bool = false,
         cursorRange: NSRange? = nil,
         blocks: [ExtractedBlock] = [],
         blockHeights: [ExtractedBlock: CGFloat] = [:],
         viewportRange: NSRange? = nil,
         focusMode: Bool = false,
-        // Task-list matches, computed once by the caller and shared with
-        // the CheckboxOverlayManager so the two can't disagree. `nil`
-        // means "compute internally" (the path unit tests and any caller
-        // that doesn't pre-extract take).
-        taskMatches: [TaskListMatch]? = nil
-    ) {
+        // The storage's text, if the caller has it already.
+        source: String? = nil
+    ) -> Bool {
         let fullRange = NSRange(location: 0, length: textStorage.length)
         foldedFrontmatter = nil
         frontmatterBlock = nil
-        guard fullRange.length > 0 else { return }
-        let source = textStorage.string
+        frontmatterMetaAnchor = nil
+        guard fullRange.length > 0 else { return false }
+        let source = source ?? textStorage.string
         let palette = renderPalette()
         let baseFont = theme.resolvedBodyFont(size: theme.fontBaseSize)
         let cursor = cursorRange ?? NSRange(location: -1, length: 0)
-        let blockRanges = blocks.map { $0.range }
         // Working range = the slice of the document we'll re-attribute on
         // this pass. When the caller provides a viewport, we only touch
         // that slice; off-screen attributes from the previous pass are
         // left as-is. This is what keeps long documents responsive.
-        let workingRange = clampRange(viewportRange ?? fullRange, to: fullRange)
+        let workingRange = NSIntersectionRange(viewportRange ?? fullRange, fullRange)
+        let structure = structure(of: source)
+        let blockRanges = blocks.map(\.range)
+        let protected = NSRange.union(structure.codeAndMath + structure.frontmatter + blockRanges)
 
-        textStorage.beginEditing()
-
-        textStorage.setAttributes([
+        // The front matter and the H1 its meta line hangs under are
+        // painted on every pass, wherever the slice is.
+        let frontmatter = structure.frontmatter.first
+        let title = frontmatter.flatMap { Self.h1DirectlyAfter($0, in: source as NSString) }
+        let canvas = AttributeCanvas(textStorage, ranges: [workingRange, frontmatter, title].compactMap { $0 })
+        canvas.setAttributes([
             .font: baseFont,
             .foregroundColor: palette.foreground,
         ], range: workingRange)
 
-        // Block-level detection always covers the whole document so the
-        // overlay manager and protected-range logic see every block.
-        // These three full-document regex scans are memoised by source:
-        // a cursor move (text unchanged) reuses the cache instead of
-        // re-scanning the whole doc at the 16 ms cursor-move cadence.
-        let (codeRanges, mathBlockRanges, frontmatterRanges) = blockRangesScan(for: source, fullRange: fullRange)
-        let protected = codeRanges + mathBlockRanges + frontmatterRanges + blockRanges
-
-        let resolvedTaskMatches = taskMatches ?? CheckboxOverlayManager.extractMatches(from: source)
-
-        paintBlockStructure(textStorage: textStorage,
-                             source: source,
-                             workingRange: workingRange,
-                             protected: protected,
-                             frontmatterRanges: frontmatterRanges,
-                             palette: palette,
-                             baseFont: baseFont,
-                             cursor: cursor,
-                             taskMatches: resolvedTaskMatches)
-
-        paintInlineMarkers(textStorage: textStorage,
-                            source: source,
-                            workingRange: workingRange,
-                            protected: protected,
-                            palette: palette,
-                            baseFont: baseFont,
-                            cursor: cursor)
-
-        paintTablesAndMathBlock(textStorage: textStorage,
-                                 source: source,
-                                 workingRange: workingRange,
-                                 protected: protected,
-                                 mathBlockRanges: mathBlockRanges,
-                                 palette: palette,
-                                 cursor: cursor)
-
-        paintHTMLPass(textStorage: textStorage,
-                      source: source,
-                      workingRange: workingRange,
-                      protected: protected,
-                      palette: palette,
-                      baseFont: baseFont,
-                      cursor: cursor)
-
-        paintCodeBlocksAndOverlays(textStorage: textStorage,
-                                    source: source,
-                                    blocks: blocks,
-                                    blockHeights: blockHeights,
-                                    blockRanges: blockRanges,
-                                    codeRanges: codeRanges,
-                                    viewportRange: viewportRange,
-                                    palette: palette,
-                                    cursor: cursor)
-
+        paintBlockStructure(canvas, source: source, workingRange: workingRange, protected: protected,
+                            frontmatter: frontmatter, titleAfterBlock: title,
+                            palette: palette, baseFont: baseFont, cursor: cursor,
+                            taskMatches: structure.tasks)
+        paintInlineMarkers(canvas, source: source, workingRange: workingRange, protected: protected,
+                           palette: palette, baseFont: baseFont, cursor: cursor)
+        paintTablesAndMathBlock(canvas, source: source, workingRange: workingRange, protected: protected,
+                                mathBlockRanges: structure.math, palette: palette, cursor: cursor)
+        paintHTMLPass(canvas, source: source, workingRange: workingRange, protected: protected,
+                      detailsRanges: structure.details, palette: palette, baseFont: baseFont, cursor: cursor)
+        paintCodeBlocks(canvas, source: source, blockRanges: blockRanges, codeRanges: structure.code,
+                        work: workingRange, palette: palette, cursor: cursor)
+        concealOverlayBlocks(canvas, source: source, blocks: blocks, blockHeights: blockHeights,
+                             work: workingRange, cursor: cursor)
         if focusMode {
-            applyFocusModeDim(textStorage: textStorage,
-                               source: source,
-                               workingRange: workingRange,
-                               cursor: cursor)
+            applyFocusModeDim(canvas, source: source, workingRange: workingRange, cursor: cursor)
         }
+        return canvas.commit()
+    }
 
-        textStorage.endEditing()
+    /// Conceal every block and reserve its height, wherever it is: after a
+    /// change of the text width all the reserved heights are off, while
+    /// the rest of the text looks the same.
+    /// - Returns: whether any attribute changed.
+    func reserveBlockHeights(textStorage: NSTextStorage, cursor: NSRange, blocks: [ExtractedBlock],
+                             blockHeights: [ExtractedBlock: CGFloat]) -> Bool {
+        let canvas = AttributeCanvas(textStorage, ranges: blocks.map(\.range))
+        concealOverlayBlocks(canvas, source: textStorage.string, blocks: blocks, blockHeights: blockHeights,
+                             work: NSRange(location: 0, length: textStorage.length), cursor: cursor)
+        return canvas.commit()
     }
 
     /// Final pass that runs only when Focus Mode is active. Dims every
@@ -286,7 +237,7 @@ final class SyntaxHighlighter {
     /// already-low-alpha colours — those would either become visible
     /// noise or get dimmed twice. Cursor's paragraph is left untouched.
     private func applyFocusModeDim(
-        textStorage: NSTextStorage,
+        _ textStorage: AttributeCanvas,
         source: String,
         workingRange: NSRange,
         cursor: NSRange
@@ -309,19 +260,11 @@ final class SyntaxHighlighter {
         let trailing = NSRange(location: trailingStart,
                                 length: max(0, NSMaxRange(workingRange) - trailingStart))
 
-        for region in [leading, trailing] where region.length > 0 {
-            textStorage.enumerateAttribute(.foregroundColor,
-                                            in: region,
-                                            options: []) { value, range, _ in
-                guard let color = value as? NSColor else { return }
-                if color == .clear { return }   // concealed markup — leave hidden
-                // Idempotent: if this run is already dimmed (carries the
-                // stash), don't dim again — that would compound to 0.3×0.3.
-                if textStorage.attribute(.qmdUndimmedForeground,
-                                          at: range.location,
-                                          effectiveRange: nil) != nil {
-                    return
-                }
+        for region in [leading, trailing] {
+            let visible = NSIntersectionRange(region, workingRange)
+            for (value, range) in textStorage.runs(of: .foregroundColor, in: visible) {
+                // Concealed markup stays hidden.
+                guard let color = value as? NSColor, color != .clear else { continue }
                 // Stash the pre-dim colour so a Focus-OFF toggle can
                 // restore the exact colour without a full regex re-highlight.
                 textStorage.addAttribute(.qmdUndimmedForeground, value: color, range: range)
@@ -358,11 +301,12 @@ final class SyntaxHighlighter {
     /// `concealMarkers(...)` helper because their marker placement
     /// varies (heading hashes vs blockquote `>`s vs list bullets).
     private func paintBlockStructure(
-        textStorage: NSTextStorage,
+        _ textStorage: AttributeCanvas,
         source: String,
         workingRange: NSRange,
         protected: [NSRange],
-        frontmatterRanges: [NSRange],
+        frontmatter: NSRange?,
+        titleAfterBlock: NSRange?,
         palette: RenderPalette,
         baseFont: NSFont,
         cursor: NSRange,
@@ -379,14 +323,8 @@ final class SyntaxHighlighter {
         // When an H1 follows the block (blank lines aside), the meta line
         // goes under that H1 instead, as in the board: the block then
         // takes no height at all and the H1 gets the room below it.
-        foldedFrontmatter = nil
-        frontmatterBlock = nil
-        frontmatterMetaAnchor = nil
-        var titleAfterBlock: NSRange?
-        for r in frontmatterRanges where NSMaxRange(r) <= textStorage.length {
+        if let r = frontmatter {
             frontmatterBlock = r
-            let title = Self.h1DirectlyAfter(r, in: source as NSString)
-            titleAfterBlock = title
             let matchInside = searchMatchToReveal.map { $0.location < NSMaxRange(r) } ?? false
             if !matchInside,
                FrontmatterFold.isFolded(selection: cursor, block: r, in: source as NSString) {
@@ -394,7 +332,7 @@ final class SyntaxHighlighter {
                     .foregroundColor: NSColor.clear,
                     .font: tinyFont(),
                 ], range: r)
-                if title == nil {
+                if titleAfterBlock == nil {
                     let firstLine = (source as NSString).lineRange(for: NSRange(location: r.location, length: 0))
                     let para = NSMutableParagraphStyle()
                     let height = Self.metaLineHeight(for: theme)
@@ -404,7 +342,7 @@ final class SyntaxHighlighter {
                                              range: NSIntersectionRange(firstLine, r))
                 }
                 foldedFrontmatter = r
-                frontmatterMetaAnchor = title
+                frontmatterMetaAnchor = titleAfterBlock
             } else {
                 textStorage.setAttributes([
                     .foregroundColor: palette.muted,
@@ -416,7 +354,7 @@ final class SyntaxHighlighter {
         // Headings — proportional fonts per level, hash markers conceal
         // when the cursor's outside, optional hairline rule under H1/H2.
         for m in collect(Self.headingRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let hashesRange = m.range(at: 1)
             let spaceRange = m.range(at: 2)
             let level = hashesRange.length
@@ -466,7 +404,7 @@ final class SyntaxHighlighter {
 
         // Blockquotes — italic + indent, leading `>` conceals when cursor's outside.
         for m in collect(Self.blockquoteRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let markerRange = m.range(at: 1)
             let textRange = m.range(at: 2)
             let active = cursor.touchesBlock(m.range)
@@ -489,7 +427,7 @@ final class SyntaxHighlighter {
 
         // List markers — kept visible always, accent-coloured.
         for m in collect(Self.listRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let markerRange = m.range(at: 2)
             if markerRange.location != NSNotFound {
                 textStorage.addAttribute(.foregroundColor, value: palette.accent, range: markerRange)
@@ -521,7 +459,7 @@ final class SyntaxHighlighter {
         // already painted and that no later pass would restore — making the
         // chunked sweep diverge from a full pass.
         for match in taskMatches {
-            if match.lineRange.isInsideAny(of: protected) { continue }
+            if match.lineRange.startsInside(ascending: protected) { continue }
 
             let active = cursor.touchesBlock(match.lineRange)
             if active {
@@ -553,7 +491,7 @@ final class SyntaxHighlighter {
     /// and `$$…$$` math-block fence concealment. Both share "block-
     /// shape" semantics that don't fit cleanly into the inline pass.
     private func paintTablesAndMathBlock(
-        textStorage: NSTextStorage,
+        _ textStorage: AttributeCanvas,
         source: String,
         workingRange: NSRange,
         protected: [NSRange],
@@ -564,7 +502,7 @@ final class SyntaxHighlighter {
         // Tables — alternate row backgrounds, conceal alignment-separator.
         var rowIndex = 0
         for m in collect(Self.tableRowRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let isSeparator = Self.tableSeparatorRegex.firstMatch(in: source, options: [], range: m.range) != nil
             let active = cursor.touchesBlock(m.range)
             textStorage.addAttribute(.font, value: monoFont(size: theme.fontBaseSize - 1), range: m.range)
@@ -624,7 +562,7 @@ final class SyntaxHighlighter {
     /// footnote-ref / footnote-def. Extracted from `highlight()` so
     /// the orchestrator stays manageable.
     private func paintInlineMarkers(
-        textStorage: NSTextStorage,
+        _ textStorage: AttributeCanvas,
         source: String,
         workingRange: NSRange,
         protected: [NSRange],
@@ -634,7 +572,7 @@ final class SyntaxHighlighter {
     ) {
         // Bold (and bold-italic when wrapped as `***x***`)
         for m in collect(Self.boldRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let openR = m.range(at: 1)
             let closeR = NSRange(location: m.range.location + m.range.length - openR.length, length: openR.length)
             let inner = m.range(at: 2)
@@ -658,7 +596,7 @@ final class SyntaxHighlighter {
 
         // Italic
         for m in collect(Self.italicRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let openR = m.range(at: 1)
             let closeR = NSRange(location: m.range.location + m.range.length - openR.length, length: openR.length)
             applyTrait(.italicFontMask, in: textStorage, range: m.range, baseFont: baseFont)
@@ -667,7 +605,7 @@ final class SyntaxHighlighter {
 
         // Strikethrough
         for m in collect(Self.strikethroughRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let openR = m.range(at: 1)
             let closeR = NSRange(location: m.range.location + m.range.length - openR.length, length: openR.length)
             textStorage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: m.range)
@@ -677,7 +615,7 @@ final class SyntaxHighlighter {
 
         // Highlight (==)
         for m in collect(Self.highlightRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let openR = m.range(at: 1)
             let closeR = NSRange(location: m.range.location + m.range.length - openR.length, length: openR.length)
             textStorage.addAttribute(.backgroundColor, value: palette.highlight, range: m.range)
@@ -686,7 +624,7 @@ final class SyntaxHighlighter {
 
         // Inline code
         for m in collect(Self.inlineCodeRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let openR = m.range(at: 1)
             let closeR = NSRange(location: m.range.location + m.range.length - openR.length, length: openR.length)
             let inner = m.range(at: 2)
@@ -698,7 +636,7 @@ final class SyntaxHighlighter {
 
         // Inline math
         for m in collect(Self.mathInlineRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let openR = m.range(at: 1)
             let closeR = NSRange(location: m.range.location + m.range.length - openR.length, length: openR.length)
             textStorage.addAttribute(.foregroundColor, value: palette.math, range: m.range)
@@ -708,7 +646,7 @@ final class SyntaxHighlighter {
 
         // Links and images
         for m in collect(Self.linkRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let isImage = m.range(at: 1).length > 0
             let textRange = m.range(at: 2)
             let urlRange = m.range(at: 3)
@@ -745,7 +683,7 @@ final class SyntaxHighlighter {
 
         // HR — render as a thin rule by concealing `---` and underlining the line.
         for m in collect(Self.hrRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             if cursor.touches(m.range) {
                 textStorage.addAttribute(.foregroundColor, value: palette.muted, range: m.range)
             } else {
@@ -758,31 +696,28 @@ final class SyntaxHighlighter {
 
         // Footnote references and definitions.
         for m in collect(Self.footnoteRefRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             textStorage.addAttribute(.foregroundColor, value: palette.link, range: m.range)
             textStorage.addAttribute(.font, value: NSFont.systemFont(ofSize: theme.fontBaseSize - 3), range: m.range)
             textStorage.addAttribute(.baselineOffset, value: 4 as Any, range: m.range)
         }
         for m in collect(Self.footnoteDefRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             textStorage.addAttribute(.foregroundColor, value: palette.muted, range: m.range)
             textStorage.addAttribute(.font, value: systemFont(size: theme.fontBaseSize - 1), range: m.range)
         }
     }
 
-    /// Code blocks (fenced ``` …) plus the block-overlay concealment
-    /// pass. Mermaid blocks live in `blockRanges` so they're skipped
+    /// Code blocks (fenced ``` …). Mermaid blocks live in `blockRanges` so they're skipped
     /// here and rendered as overlays. Code-block syntax-highlighting
     /// runs at the end of this pass so it sits inside the same pass
     /// that owns the code-block backgrounds.
-    private func paintCodeBlocksAndOverlays(
-        textStorage: NSTextStorage,
+    private func paintCodeBlocks(
+        _ textStorage: AttributeCanvas,
         source: String,
-        blocks: [ExtractedBlock],
-        blockHeights: [ExtractedBlock: CGFloat],
         blockRanges: [NSRange],
         codeRanges: [NSRange],
-        viewportRange: NSRange?,
+        work: NSRange,
         palette: RenderPalette,
         cursor: NSRange
     ) {
@@ -798,7 +733,6 @@ final class SyntaxHighlighter {
         // within the current viewport — making the progressive theme sweep
         // diverge from a full pass. Clipping keeps every chunk's writes
         // inside its slice, so the union across chunks equals a full pass.
-        let work = viewportRange ?? NSRange(location: 0, length: (source as NSString).length)
         var codeRangesForTokenizing: [NSRange] = []
         for r in codeRanges {
             // Skip if this is a mermaid block (handled by overlay below).
@@ -876,13 +810,17 @@ final class SyntaxHighlighter {
             source: source,
             codeBlocks: codeRangesForTokenizing,
             isDark: theme.palette.isDark,
-            viewportRange: viewportRange
+            viewportRange: work
         )
+    }
 
-        // Block overlays (tables, math blocks, mermaid, block-level images):
-        // when the cursor is OUTSIDE the block, conceal the source text and
-        // reserve enough vertical space (min-line-height on the first line)
-        // for the overlay view to draw on top.
+    /// Block overlays (tables, math blocks, mermaid, block-level images):
+    /// when the cursor is OUTSIDE the block, conceal the source text and
+    /// reserve enough vertical space (min-line-height on the first line)
+    /// for the overlay view to draw on top.
+    private func concealOverlayBlocks(_ textStorage: AttributeCanvas, source: String,
+                                      blocks: [ExtractedBlock], blockHeights: [ExtractedBlock: CGFloat],
+                                      work: NSRange, cursor: NSRange) {
         for block in blocks {
             let r = block.range
             // `touchesBlock`, not `touches`: the trailing +1 fuzz of the
@@ -922,17 +860,18 @@ final class SyntaxHighlighter {
     /// the inline version that lived there before — verified by the
     /// existing 102 highlight + extractor tests.
     private func paintHTMLPass(
-        textStorage: NSTextStorage,
+        _ textStorage: AttributeCanvas,
         source: String,
         workingRange: NSRange,
         protected: [NSRange],
+        detailsRanges: [NSRange],
         palette: RenderPalette,
         baseFont: NSFont,
         cursor: NSRange
     ) {
         // <kbd>X</kbd> → keyboard-key styled X
         for m in collect(Self.kbdRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let inner = m.range(at: 1)
             let active = cursor.touches(m.range)
             textStorage.addAttribute(.font, value: monoFont(size: theme.fontBaseSize - 1), range: inner)
@@ -956,7 +895,7 @@ final class SyntaxHighlighter {
 
         // <u>X</u> → underlined X
         for m in collect(Self.underlineHTMLRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let inner = m.range(at: 1)
             let active = cursor.touches(m.range)
             textStorage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: inner)
@@ -972,7 +911,7 @@ final class SyntaxHighlighter {
 
         // <summary>X</summary> → bold + heading-coloured text; tags conceal when cursor's outside.
         for m in collect(Self.summaryRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             let inner = m.range(at: 1)
             let active = cursor.touches(m.range)
             applyTrait(.boldFontMask, in: textStorage, range: inner, baseFont: baseFont)
@@ -995,8 +934,8 @@ final class SyntaxHighlighter {
         // blocks need a stack-based scanner; outers process first so the
         // outer collapse-styling gets overridden where an inner sits
         // instead of bleeding through.
-        let detailsRanges = Self.balancedDetailsRanges(in: source, within: workingRange)
-        for r in detailsRanges where !r.isInsideAny(of: protected) {
+        for r in detailsRanges where NSIntersectionRange(r, workingRange).length > 0
+            && !r.startsInside(ascending: protected) {
             applyDetailsStyling(at: r,
                                 palette: palette,
                                 source: source,
@@ -1006,16 +945,16 @@ final class SyntaxHighlighter {
 
         // HTML comments → muted
         for m in collect(Self.htmlCommentRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             textStorage.addAttribute(.foregroundColor, value: palette.muted, range: m.range)
         }
 
         // Generic HTML tags (catch-all for tags not handled above) — mute them
         for m in collect(Self.htmlTagRegex, in: source, range: workingRange) {
-            if m.range.isInsideAny(of: protected) { continue }
+            if m.range.startsInside(ascending: protected) { continue }
             // Skip if foreground is already overridden by a more-specific
             // pass above (clear / muted / hint).
-            let existing = textStorage.attribute(.foregroundColor, at: m.range.location, effectiveRange: nil) as? NSColor
+            let existing = textStorage.attribute(.foregroundColor, at: m.range.location) as? NSColor
             if existing == NSColor.clear { continue }
             if existing == palette.muted || existing == palette.markupHint { continue }
             let active = cursor.touches(m.range)
@@ -1027,18 +966,9 @@ final class SyntaxHighlighter {
         }
     }
 
-    private func defaultHeight(for kind: BlockKind) -> CGFloat {
-        switch kind {
-        case .table: return EditorBlockDefaults.table
-        case .image: return EditorBlockDefaults.image
-        case .mathBlock: return EditorBlockDefaults.mathBlock
-        case .mermaid: return EditorBlockDefaults.mermaid
-        }
-    }
-
     // MARK: - Helpers
 
-    private func concealMarkers(textStorage: NSTextStorage, ranges: [NSRange], pair: NSRange, cursor: NSRange, palette: RenderPalette) {
+    private func concealMarkers(textStorage: AttributeCanvas, ranges: [NSRange], pair: NSRange, cursor: NSRange, palette: RenderPalette) {
         let active = cursor.touches(pair)
         for r in ranges {
             if r.length == 0 { continue }
@@ -1051,63 +981,11 @@ final class SyntaxHighlighter {
         }
     }
 
-    /// Stack-scanner for balanced `<details>...</details>` ranges. Returns
-    /// every block whose opening tag falls within `bounds` (or whose
-    /// closing tag does). Outer blocks come BEFORE their inner blocks.
-    private static func balancedDetailsRanges(in source: String,
-                                              within bounds: NSRange) -> [NSRange] {
-        guard source.range(of: "<details", options: .caseInsensitive) != nil else { return [] }
-        let nsString = source as NSString
-        let length = nsString.length
-        let openTag = "<details>"
-        let closeTag = "</details>"
-        let openLen = openTag.count
-        let closeLen = closeTag.count
-
-        var openings: [Int] = []
-        var ranges: [NSRange] = []
-        var i = 0
-        while i <= length - closeLen {
-            // Match case-insensitively by lowercasing the next chunk
-            let lookahead = max(openLen, closeLen)
-            guard i + 1 <= length else { break }
-            // Quick char check
-            if nsString.character(at: i) == 0x3C /* < */ {
-                let remaining = length - i
-                if remaining >= openLen,
-                   nsString.substring(with: NSRange(location: i, length: openLen)).lowercased() == openTag {
-                    openings.append(i)
-                    i += openLen
-                    continue
-                }
-                if remaining >= closeLen,
-                   nsString.substring(with: NSRange(location: i, length: closeLen)).lowercased() == closeTag {
-                    if let start = openings.popLast() {
-                        let r = NSRange(location: start, length: (i + closeLen) - start)
-                        // Only include blocks that touch the requested bounds
-                        let boundsEnd = bounds.location + bounds.length
-                        let rEnd = r.location + r.length
-                        if rEnd > bounds.location && r.location < boundsEnd {
-                            ranges.append(r)
-                        }
-                    }
-                    i += closeLen
-                    continue
-                }
-                _ = lookahead
-            }
-            i += 1
-        }
-        // Outer-first ordering so inner styling overrides outer.
-        ranges.sort { ($0.length, -$0.location) > ($1.length, -$1.location) }
-        return ranges
-    }
-
     private func applyDetailsStyling(at mRange: NSRange,
                                      palette: RenderPalette,
                                      source: String,
                                      cursor: NSRange,
-                                     textStorage: NSTextStorage) {
+                                     textStorage: AttributeCanvas) {
         let active = cursor.touches(mRange)
         let para = NSMutableParagraphStyle()
         para.firstLineHeadIndent = 12
@@ -1147,13 +1025,6 @@ final class SyntaxHighlighter {
         }
     }
 
-    private func clampRange(_ range: NSRange, to bounds: NSRange) -> NSRange {
-        let lower = max(bounds.location, range.location)
-        let upper = min(bounds.location + bounds.length, range.location + range.length)
-        let length = max(0, upper - lower)
-        return NSRange(location: lower, length: length)
-    }
-
     private func collect(_ regex: NSRegularExpression, in source: String, range: NSRange) -> [NSTextCheckingResult] {
         var results: [NSTextCheckingResult] = []
         regex.enumerateMatches(in: source, options: [], range: range) { match, _, _ in
@@ -1162,12 +1033,10 @@ final class SyntaxHighlighter {
         return results
     }
 
-    private func applyTrait(_ trait: NSFontTraitMask, in storage: NSTextStorage, range: NSRange, baseFont: NSFont) {
-        if range.length == 0 { return }
-        storage.enumerateAttribute(.font, in: range, options: []) { value, subRange, _ in
-            let current = (value as? NSFont) ?? baseFont
-            let traited = NSFontManager.shared.convert(current, toHaveTrait: trait)
-            storage.addAttribute(.font, value: traited, range: subRange)
+    private func applyTrait(_ trait: NSFontTraitMask, in canvas: AttributeCanvas, range: NSRange, baseFont: NSFont) {
+        for run in canvas.runs(of: .font, in: range) {
+            let font = NSFontManager.shared.convert((run.value as? NSFont) ?? baseFont, toHaveTrait: trait)
+            canvas.addAttribute(.font, value: font, range: run.range)
         }
     }
 
@@ -1272,13 +1141,6 @@ extension NSAttributedString.Key {
 }
 
 private extension NSRange {
-    func isInsideAny(of ranges: [NSRange]) -> Bool {
-        for r in ranges where NSLocationInRange(location, r) {
-            return true
-        }
-        return false
-    }
-
     /// Cursor "touches" the target range if cursor location/extent is within
     /// 1 char of the range boundary on either side. For a multi-line range,
     /// any cursor inside the range counts as touching.

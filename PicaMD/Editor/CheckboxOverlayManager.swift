@@ -40,24 +40,36 @@ final class CheckboxOverlayManager {
     /// edit so the change goes through the standard undo path.
     var onToggle: ((NSRange, Bool) -> Void)?
 
-    /// Index-stable pool of reusable `CheckboxView` instances. Sized
-    /// to exactly `liveMatches.count` each pass: grow by appending new
-    /// views (addSubview), shrink by popping from the tail
-    /// (removeFromSuperview + removeLast). This avoids the O(N) view
-    /// churn that the old `[NSRange: CheckboxView]` dict caused — any
-    /// edit above the first checkbox shifted every boxRange key so every
-    /// view was torn down and recreated every keystroke.
+    /// Index-stable pool of reusable `CheckboxView` instances, one per
+    /// entry of `bound`: an edit above the first checkbox shifts every
+    /// range, and must rebind the views, not rebuild them.
     private var pool: [CheckboxView] = []
 
-    /// Inputs that determined the current pool state. Used for an
-    /// early-return fast-path: if matches, cursor ranges, and protected
-    /// ranges are all unchanged we skip the full rebind loop.
-    private var lastMatches: [TaskListMatch] = []
-    private var lastCursorRanges: [NSRange] = []
-    private var lastProtectedRanges: [NSRange] = []
+    /// What the pool shows, for the early return when nothing changed.
+    private struct Item: Equatable {
+        let match: TaskListMatch
+        /// The item text names each checkbox for VoiceOver. Compared too:
+        /// retyping a task without changing its length keeps every range.
+        let text: String
+        /// Hidden while the caret is on the line, so the user edits the raw
+        /// markup. The same predicate as the highlighter's reveal.
+        let isActive: Bool
+    }
+    private var bound: [Item] = []
     private var lastAccent: NSColor?
     private var lastBackground: NSColor?
-    private var lastTaskTexts: [String] = []
+
+    /// All tasks outside code and math, and the caret, of the last pass.
+    private var tasks: [TaskListMatch] = []
+    private var cursorRanges: [NSRange] = []
+    /// The characters whose tasks have a view; nil for the whole document.
+    private var coverage: NSRange?
+
+    /// Up to this many tasks each get a view. Beyond it only those within
+    /// a few screens of the visible text do: thousands of views made
+    /// every edit of a long list slow, and cost memory for boxes nobody
+    /// sees.
+    static let maximumUnboundedTasks = 200
 
     /// Cached size of one checkbox in points. Tuned so the box visually
     /// matches the cap-height of the editor's body font at the default
@@ -78,181 +90,96 @@ final class CheckboxOverlayManager {
     func update(matches: [TaskListMatch],
                 cursorActiveRanges: [NSRange],
                 protectedRanges: [NSRange] = []) {
-        guard let textView = textView else { return }
+        tasks = matches.filter { !$0.lineRange.startsInside(ascending: protectedRanges) }
+        cursorRanges = cursorActiveRanges
+        bind()
+    }
 
-        // Effective matches = those not inside a protected (code/math) span.
-        let liveMatches = protectedRanges.isEmpty
-            ? matches
-            : matches.filter { match in
-                !protectedRanges.contains { NSLocationInRange(match.lineRange.location, $0) }
-            }
-
-        // Fast-path: if nothing that affects layout/visibility changed,
-        // skip the full rebind loop. We must compute liveMatches first
-        // (above) since it derives from protectedRanges.
+    /// Give the tasks near the visible text their views.
+    private func bind() {
+        guard let textView, let storage = textView.textStorage else { return }
+        // Before the first layout nothing is visible, and nothing covered.
+        coverage = tasks.count > Self.maximumUnboundedTasks
+            ? textView.characterRange(screensAround: 3) ?? NSRange(location: 0, length: 0) : nil
+        let source = storage.mutableString
+        let items = tasks.compactMap { match -> Item? in
+            guard NSMaxRange(match.lineRange) <= source.length,
+                  coverage.map({ NSLocationInRange(match.boxRange.location, $0) }) ?? true else { return nil }
+            return Item(match: match, text: source.substring(with: match.textRange),
+                        isActive: cursorRanges.contains { $0.touchesBlock(match.lineRange) })
+        }
         let accent = theme.effectiveAccent
-        let bgFill = theme.palette.bg
-        // The item text names each checkbox for VoiceOver. Compared too:
-        // retyping a task without changing its length keeps every range.
-        let source = textView.string as NSString
-        let taskTexts = liveMatches.map { match -> String in
-            guard NSMaxRange(match.textRange) <= source.length else { return "" }
-            return source.substring(with: match.textRange)
-        }
-        if liveMatches == lastMatches, taskTexts == lastTaskTexts,
-           cursorActiveRanges == lastCursorRanges,
-           protectedRanges == lastProtectedRanges,
-           accent == lastAccent, bgFill == lastBackground {
-            // Same checkboxes, but the text around them may have reflowed
-            // (resize, outline toggle, a math block reporting its height)
-            // — follow the glyphs instead of staying on the old lines.
-            reposition()
-            return
-        }
-
-        let storageLength = textView.textStorage?.length ?? 0
-
-        // Grow pool if we need more views.
-        while pool.count < liveMatches.count {
-            let v = CheckboxView(frame: .zero)
-            textView.addSubview(v)
-            pool.append(v)
-        }
-
-        // Shrink pool by removing trailing views that are no longer needed.
-        while pool.count > liveMatches.count {
-            pool.last?.removeFromSuperview()
-            pool.removeLast()
-        }
-
-        // Rebind each pooled view to the corresponding match by index.
-        for (i, match) in liveMatches.enumerated() {
-            let view = pool[i]
-
-            // Range out of bounds (shouldn't happen, but guards against
-            // stale calls during rapid edits).
-            guard match.boxRange.location + match.boxRange.length <= storageLength else {
-                view.isHidden = true
-                continue
+        let background = theme.palette.bg
+        if items != bound || accent != lastAccent || background != lastBackground {
+            while pool.count < items.count {
+                let view = CheckboxView(frame: .zero)
+                textView.addSubview(view)
+                pool.append(view)
             }
-
-            // Re-bind the toggle closure each pass so it captures the
-            // freshest match state — important because the source may
-            // have shifted between passes (other lines added/removed)
-            // and `match.boxRange` reflects the current source.
-            let capturedRange = match.boxRange
-            let capturedChecked = match.checked
-            view.onToggle = { [weak self] in
-                self?.onToggle?(capturedRange, !capturedChecked)
+            while pool.count > items.count { pool.removeLast().removeFromSuperview() }
+            for (item, view) in zip(items, pool) {
+                view.onToggle = { [weak self] in
+                    self?.onToggle?(item.match.boxRange, !item.match.checked)
+                }
+                view.isChecked = item.match.checked
+                view.taskText = item.text
+                if view.accentColor != accent { view.accentColor = accent }
+                if view.backgroundFillColor != background { view.backgroundFillColor = background }
+                view.isHidden = item.isActive
             }
-            view.isChecked = match.checked
-            view.taskText = taskTexts[i]
-            view.accentColor = accent
-            view.backgroundFillColor = bgFill
-
-            // Hide while the cursor is on the line so the user edits
-            // raw markup, matching the existing concealment pattern
-            // used by every other inline syntax token. Same predicate as
-            // the highlighter's reveal (`touchesBlock`, shared with the
-            // block overlays): a private `intersects` lacked its one-
-            // character lead, so with the caret at the end of the line
-            // above, `[ ]` was revealed under a still-drawn checkbox.
-            let active = cursorActiveRanges.contains { $0.touchesBlock(match.lineRange) }
-            view.isHidden = active
-
-            if !active {
-                view.frame = computeFrame(for: match.boxRange) ?? .zero
-            }
+            bound = items
+            lastAccent = accent
+            lastBackground = background
         }
-
-        // Persist the inputs that produced this pool state for the
-        // fast-path check on the next call.
-        lastMatches = liveMatches
-        lastCursorRanges = cursorActiveRanges
-        lastProtectedRanges = protectedRanges
-        lastAccent = accent
-        lastBackground = bgFill
-        lastTaskTexts = taskTexts
+        // Also with the same checkboxes: the text around them may have
+        // reflowed (resize, outline toggle, a math block reporting its
+        // height).
+        reposition()
     }
 
-    /// Re-position visible views in response to scroll / resize. Cheap
-    /// — a single layout-rect lookup per view, no view churn.
+    /// The text was scrolled: tasks that came near it need their views.
+    func visibleTextChanged() {
+        guard let coverage, let visible = textView?.characterRange(screensAround: 0),
+              NSIntersectionRange(visible, coverage).length < visible.length else { return }
+        bind()
+    }
+
+    /// Put the views on their glyphs.
     func reposition() {
-        for (i, view) in pool.enumerated() where !view.isHidden {
-            guard i < lastMatches.count else { continue }
-            let range = lastMatches[i].boxRange
-            view.frame = computeFrame(for: range) ?? view.frame
+        for (item, view) in zip(bound, pool) where !view.isHidden {
+            guard let frame = computeFrame(for: item.match.boxRange), frame != view.frame else { continue }
+            view.frame = frame
         }
-    }
-
-    /// Drop every overlay (e.g. when the document is replaced
-    /// wholesale by an external-reload).
-    func clear() {
-        for view in pool { view.removeFromSuperview() }
-        pool.removeAll()
-        lastMatches.removeAll()
-        lastCursorRanges.removeAll()
-        lastProtectedRanges.removeAll()
     }
 
     // MARK: - Source extraction
 
-    /// Extract every `- [ ]` / `- [x]` task-list item in the source.
-    /// Static + nonisolated so unit tests can call it without an
-    /// NSTextView. Used by both `SyntaxHighlighter` (for concealment +
-    /// strike-through) and `CheckboxOverlayManager.update(...)` (for
-    /// view placement) — single source of truth, regex parsed once.
-    /// Compiled once, reused for every extraction. Re-compiling an
-    /// NSRegularExpression on each call (twice per highlight pass, at the
-    /// 16 ms cursor-move cadence) was pure waste on large docs.
-    /// `nonisolated` so the nonisolated `extractMatches` can read it;
-    /// NSRegularExpression is Sendable, so no `(unsafe)` is needed.
+    /// Every `- [ ]` / `- [x]` item. Used by both `SyntaxHighlighter` (for
+    /// concealment + strike-through) and `update(...)` (for view
+    /// placement), through `MarkdownStructure`.
     nonisolated private static let taskListRegex = try! NSRegularExpression(
         pattern: #"^([ \t]*[-*+][ \t]+)(\[[ xX]\])([ \t]+)(.*)$"#,
         options: [.anchorsMatchLines]
     )
 
-    /// Code-fence + math-block spans, so callers can exclude `- [ ]`
-    /// lines that live inside ``` … ``` or `$$ … $$` from the overlay
-    /// (and from concealment). Uses the same shared regexes the
-    /// highlighter and BlockExtractor use, so the three never diverge.
+    /// Code fences and math blocks: a `- [ ]` line in there is neither
+    /// concealed nor given a checkbox.
     nonisolated static func protectedRanges(in source: String) -> [NSRange] {
-        let full = NSRange(location: 0, length: (source as NSString).length)
-        guard full.length > 0 else { return [] }
-        var ranges: [NSRange] = []
-        for re in [MarkdownRegexes.fencedCode, MarkdownRegexes.mathBlock] {
-            re.enumerateMatches(in: source, options: [], range: full) { m, _, _ in
-                if let m = m { ranges.append(m.range) }
-            }
-        }
-        return ranges
+        MarkdownStructure(source).codeAndMath
     }
 
     nonisolated static func extractMatches(from source: String) -> [TaskListMatch] {
-        let ns = source as NSString
-        let full = NSRange(location: 0, length: ns.length)
-        guard full.length > 0 else { return [] }
+        taskMatches(in: MarkdownScan(source))
+    }
 
-        var out: [TaskListMatch] = []
-        taskListRegex.enumerateMatches(in: source, options: [], range: full) { match, _, _ in
-            guard let match = match else { return }
+    nonisolated static func taskMatches(in scan: MarkdownScan) -> [TaskListMatch] {
+        let ns = scan.source as NSString
+        return scan.matches(taskListRegex, at: scan.bullets).map { match in
             // Group 0: full line. Group 2: `[ ]` or `[x]`. Group 4: rest.
-            let lineRange = match.range
-            let boxRange = match.range(at: 2)
-            let restRange = match.range(at: 4)
-            guard boxRange.length == 3 else { return }
-            let box = ns.substring(with: boxRange)
-            // Inner char (between `[` and `]`).
-            let inner = box.dropFirst().dropLast()
-            let checked = inner.lowercased() == "x"
-            out.append(TaskListMatch(
-                lineRange: lineRange,
-                boxRange: boxRange,
-                textRange: restRange.location == NSNotFound ? NSRange(location: lineRange.location + lineRange.length, length: 0) : restRange,
-                checked: checked
-            ))
+            let box = match.range(at: 2)
+            return TaskListMatch(lineRange: match.range, boxRange: box, textRange: match.range(at: 4),
+                                 checked: ns.character(at: box.location + 1) != 0x20)
         }
-        return out
     }
 
     // MARK: - Private
@@ -275,5 +202,16 @@ final class CheckboxOverlayManager {
             width: boxSize,
             height: boxSize
         )
+    }
+}
+
+extension NSTextView {
+    /// The characters in the visible part of the text, extended by
+    /// `screens` times its height above and below; nil before layout.
+    func characterRange(screensAround screens: CGFloat) -> NSRange? {
+        guard let layoutManager, let textContainer, visibleRect.height > 0 else { return nil }
+        let rect = visibleRect.insetBy(dx: 0, dy: -visibleRect.height * screens)
+        let glyphs = layoutManager.glyphRange(forBoundingRect: rect, in: textContainer)
+        return layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
     }
 }

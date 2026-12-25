@@ -8,13 +8,10 @@ import WebKit
 /// falls back to source-as-code; once the download lands, future
 /// renders pick up the cached copy.
 final class MermaidBlockView: WebViewBlockView {
-    override func htmlForBlock() -> String { "" }
-
-    override func loadIntoWebView(_ webView: WKWebView, isDark: Bool) -> Bool {
+    override func page(isDark: Bool) -> (html: String, folder: URL) {
         let cacheDir = MermaidRenderingBundle.cacheDir
         try? FileManager.default.createDirectory(at: cacheDir,
                                                   withIntermediateDirectories: true)
-        installHeightHandler()
 
         // Strip ```mermaid wrapper.
         var content = block.payload
@@ -25,30 +22,14 @@ final class MermaidBlockView: WebViewBlockView {
             content = lines.dropFirst().dropLast().joined(separator: "\n")
         }
 
-        // VoiceOver: expose the Mermaid source so assistive tech can read it.
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityValue(content)
-
+        setAccessibilitySource(content)
         let source = content
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
-        let escaped = content
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "`", with: "\\`")
-            .replacingOccurrences(of: "$", with: "\\$")
-            // Defeat `</script>` end-tag detection — `\(escaped)` is
-            // interpolated into JS template literals inside <script>
-            // elements (lines below). `<\/` is a no-op JS escape but
-            // stops the HTML parser from closing the tag early. The
-            // `source` var above is already HTML-escaped (< → &lt;) for
-            // the diagram div, so only `escaped` needs this.
-            .replacingOccurrences(of: "</", with: "<\\/")
-
+        let escaped = Self.templateLiteral(content)
         let theme = isDark ? "dark" : "default"
-        let bg = isDark ? "#1d1d1f" : "#fafafa"
-        let fg = isDark ? "#e0e0e0" : "#1a1a1a"
+        let (bg, fg) = Self.pageColors(isDark: isDark)
 
         // Prefer local script if cached, otherwise use the remote URL.
         let scriptSrc: String
@@ -105,14 +86,6 @@ final class MermaidBlockView: WebViewBlockView {
         </body></html>
         """
 
-        let htmlURL = cacheDir.appendingPathComponent("mermaid-\(stagingID).html")
-        do {
-            try html.write(to: htmlURL, atomically: true, encoding: .utf8)
-            stagedFileURL = htmlURL   // so WebViewBlockView.deinit can delete it
-            webView.loadFileURL(htmlURL, allowingReadAccessTo: cacheDir)
-        } catch {
-            webView.loadHTMLString(html, baseURL: nil)
-        }
-        return true
+        return (html, cacheDir)
     }
 }

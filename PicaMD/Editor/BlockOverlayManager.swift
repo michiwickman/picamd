@@ -38,6 +38,7 @@ final class BlockOverlayManager {
                 entries.removeValue(forKey: id)
             }
             probeHeightCache = probeHeightCache.filter { $0.key.kind != .image }
+            measuredViews.removeAll()
         }
     }
 
@@ -65,7 +66,6 @@ final class BlockOverlayManager {
     /// Last reported live-rendered height per block, keyed by identity so
     /// the reserved line-height survives range shifts too.
     private var blockHeights: [BlockIdentity: CGFloat] = [:]
-    private var lastBlocks: [ExtractedBlock] = []
 
     /// Content key used only to disambiguate byte-identical blocks when
     /// assigning ordinals. Deliberately width-free — a resize must not
@@ -89,17 +89,15 @@ final class BlockOverlayManager {
         let width: Int
     }
     private var probeHeightCache: [ProbeKey: CGFloat] = [:]
+    /// Views `desiredHeights` built to measure a new block, for `update`
+    /// to put in place: an image is loaded and a table laid out once.
+    private var measuredViews: [BlockIdentity: BlockAttachmentView] = [:]
     /// Quantised width the probe cache currently holds entries for.
     private var lastProbeWidth: Int = 0
 
     private func probeKey(for block: ExtractedBlock, width: CGFloat) -> ProbeKey {
         ProbeKey(kind: block.kind, payload: block.payload, width: Int(width.rounded()))
     }
-    /// Cache of the last-known cursor-active ranges so `refreshLiveSet()`
-    /// can re-evaluate the viewport without losing the cursor-overlay-
-    /// hiding behaviour.
-    private var lastCursorActiveRanges: [NSRange] = []
-
     /// How far above and below the visible glyph rect we keep blocks
     /// "live". Two viewport heights of pre/post-scroll buffer feels
     /// generous without exploding RAM.
@@ -206,9 +204,8 @@ final class BlockOverlayManager {
             case .table, .image:
                 // Synchronous-measurable. Use the existing live view if
                 // available; otherwise consult the content-keyed probe
-                // cache (survives range shifts) before falling back to a
-                // fresh throwaway probe via makeRealView — which is
-                // expensive per highlight pass.
+                // cache (survives range shifts) before building the view,
+                // which `update` then puts in place.
                 let key = probeKey(for: block, width: width)
                 if let cached = probeHeightCache[key] {
                     out[block] = cached
@@ -226,6 +223,7 @@ final class BlockOverlayManager {
                     out[block] = h
                 } else {
                     let probe = makeRealView(for: block, identity: id)
+                    measuredViews[id] = probe
                     let h = probe.desiredHeight(for: width)
                     probeHeightCache[key] = h
                     out[block] = h
@@ -233,7 +231,7 @@ final class BlockOverlayManager {
             case .mathBlock, .mermaid:
                 // Webview height is reported async; reserve last-known
                 // or a sensible default until the JS callback updates us.
-                out[block] = blockHeights[id] ?? defaultHeight(for: block.kind)
+                out[block] = blockHeights[id] ?? block.kind.defaultHeight
             }
         }
         return out
@@ -241,7 +239,9 @@ final class BlockOverlayManager {
 
     /// Sync overlay views with the current set of blocks. Adds/removes
     /// views as needed and repositions all of them.
-    func update(blocks: [ExtractedBlock], cursorActiveRanges: [NSRange]) {
+    /// `textMoved`: false when neither the text nor its attributes changed
+    /// since the last call, so every view is still in its place.
+    func update(blocks: [ExtractedBlock], cursorActiveRanges: [NSRange], textMoved: Bool = true) {
         guard let textView = textView else { return }
 
         let ids = identities(for: blocks)
@@ -257,6 +257,7 @@ final class BlockOverlayManager {
         }
 
         // Create / promote / demote / reuse.
+        var needsPlacing = textMoved
         for (i, block) in blocks.enumerated() {
             let id = ids[i]
             let needsLive = liveSet.contains(id)
@@ -274,7 +275,10 @@ final class BlockOverlayManager {
                 (existing as? WebViewBlockView)?.tearDownWebView()
                 existing?.removeFromSuperview()
                 let v: BlockAttachmentView
-                if isRealKind {
+                if isRealKind, let measured = measuredViews[id] {
+                    v = measured
+                    v.block = block
+                } else if isRealKind {
                     v = makeRealView(for: block, identity: id)
                 } else {
                     v = PlaceholderBlockView(block: block, documentURL: documentURL)
@@ -282,6 +286,7 @@ final class BlockOverlayManager {
                 v.autoresizingMask = []
                 entries[id] = Entry(view: v, block: block)
                 textView.addSubview(v)
+                needsPlacing = true
             } else {
                 // Reuse: same identity, possibly shifted range and — for
                 // position-keyed tables/images — possibly changed content.
@@ -317,20 +322,8 @@ final class BlockOverlayManager {
             entry.view.isHidden = active
         }
 
-        lastBlocks = blocks
-        lastCursorActiveRanges = cursorActiveRanges
-        reposition()
-    }
-
-    /// Re-run the live-set computation against the *current* viewport
-    /// without re-extracting blocks. Cheap to call on scroll — promotes
-    /// blocks that just entered the viewport buffer from
-    /// `PlaceholderBlockView` to a real `WebViewBlockView`, and demotes
-    /// blocks that just left. Caller should debounce (~150 ms idle) so
-    /// fast-scroll doesn't thrash WKWebView spawn/teardown.
-    func refreshLiveSet() {
-        guard !lastBlocks.isEmpty else { return }
-        update(blocks: lastBlocks, cursorActiveRanges: lastCursorActiveRanges)
+        measuredViews.removeAll()
+        if needsPlacing { reposition() }
     }
 
     /// Position all overlay views to match their (current) text ranges.
@@ -362,7 +355,7 @@ final class BlockOverlayManager {
                 width: width,
                 height: max(40, bounding.height - pad)
             )
-            entry.view.frame = frame
+            if entry.view.frame != frame { entry.view.frame = frame }
         }
     }
 
@@ -392,7 +385,9 @@ final class BlockOverlayManager {
             .filter { webViewKinds.contains($0.0.kind) }
             .map { ($0.0, $0.1) }
 
-        guard let viewport = currentViewportCharRange() else {
+        // Expanded so blocks just off-screen also stay live.
+        guard let viewport = webBlocks.isEmpty ? nil
+            : textView?.characterRange(screensAround: viewportLiveBufferMultiplier) else {
             // Layout not ready: keep first N as live, rest as placeholders.
             for b in webBlocks.prefix(maxLiveWebViews) { result.insert(b.id) }
             return result
@@ -422,21 +417,6 @@ final class BlockOverlayManager {
         return result
     }
 
-    private func currentViewportCharRange() -> NSRange? {
-        guard let textView = textView,
-              let layoutManager = textView.layoutManager,
-              let textContainer = textView.textContainer else { return nil }
-        let visible = textView.visibleRect
-        guard visible.height > 0 else { return nil }
-        // Expand by buffer factor so blocks just off-screen also stay live.
-        let expanded = visible.insetBy(dx: 0,
-                                        dy: -visible.height * viewportLiveBufferMultiplier)
-        let glyphRange = layoutManager.glyphRange(forBoundingRect: expanded,
-                                                    in: textContainer)
-        return layoutManager.characterRange(forGlyphRange: glyphRange,
-                                              actualGlyphRange: nil)
-    }
-
     // MARK: - Real-view factory
 
     private func makeRealView(for block: ExtractedBlock, identity: BlockIdentity) -> BlockAttachmentView {
@@ -446,32 +426,18 @@ final class BlockOverlayManager {
             view = TableBlockView(block: block, documentURL: documentURL)
         case .image:
             view = ImageBlockView(block: block, documentURL: documentURL)
-        case .mathBlock:
-            let v = MathBlockView(block: block, documentURL: documentURL)
+        case .mathBlock, .mermaid:
+            let v = block.kind == .mermaid
+                ? MermaidBlockView(block: block, documentURL: documentURL)
+                : MathBlockView(block: block, documentURL: documentURL)
             v.onHeightChange = { [weak self] newHeight in
                 self?.blockHeights[identity] = newHeight
-                self?.notifyHeightChange()
-            }
-            view = v
-        case .mermaid:
-            let v = MermaidBlockView(block: block, documentURL: documentURL)
-            v.onHeightChange = { [weak self] newHeight in
-                self?.blockHeights[identity] = newHeight
-                self?.notifyHeightChange()
+                self?.heightChangeHandler?()
             }
             view = v
         }
         view.autoresizingMask = []
         return view
-    }
-
-    private func defaultHeight(for kind: BlockKind) -> CGFloat {
-        switch kind {
-        case .table: return EditorBlockDefaults.table
-        case .image: return EditorBlockDefaults.image
-        case .mathBlock: return EditorBlockDefaults.mathBlock
-        case .mermaid: return EditorBlockDefaults.mermaid
-        }
     }
 
     /// Called when an async-loading block (math/mermaid) reports a new
@@ -497,10 +463,6 @@ final class BlockOverlayManager {
         entries.values.first {
             $0.block.kind == block.kind && $0.block.range.location == block.range.location
         }?.view
-    }
-
-    private func notifyHeightChange() {
-        heightChangeHandler?()
     }
 
     // MARK: - Test seams

@@ -2,29 +2,26 @@ import AppKit
 import WebKit
 
 /// Base class for block overlays that render via a small WKWebView
-/// (KaTeX math, Mermaid diagrams). Subclasses override `htmlForBlock()`
-/// to provide their content; this class handles loading, dynamic
-/// height reporting back to the host, and dark-mode reload.
+/// (KaTeX math, Mermaid diagrams). Subclasses provide the page; this
+/// class handles loading, dynamic height reporting back to the host, and
+/// dark-mode reload.
 ///
-/// If a subclass needs to reference local resources (e.g. KaTeX's
-/// `katex.min.css` and font files), it overrides `resourceBaseURL()`
-/// to return the writeable directory those resources live in. In that
-/// case the base class writes the HTML there and uses `loadFileURL`
-/// so WKWebView's cross-origin policy lets the page reach its assets.
+/// The page is written next to the scripts it uses and opened with
+/// `loadFileURL`, because WKWebView doesn't let a page loaded from a
+/// string reach local files.
 class WebViewBlockView: BlockAttachmentView {
     private let webView: WKWebView
     private var lastHeight: CGFloat = 80
     var onHeightChange: ((CGFloat) -> Void)?
 
-    /// Subclasses that stage their own HTML file should set this so
-    /// deinit can delete it and prevent monotonic cache growth.
-    /// The base class also sets it when it stages via resourceBaseURL().
-    var stagedFileURL: URL?
+    /// The page written for this view; deleted with it, so the cache
+    /// doesn't grow.
+    private var stagedFileURL: URL?
 
     /// Unique per view. Staged HTML files used to be named after the
     /// block's character offset, so two windows with a math block at the
     /// same offset overwrote (and deleted) each other's file.
-    let stagingID = UUID().uuidString
+    private let stagingID = UUID().uuidString
 
     /// Palette darkness the current HTML was rendered for. Reloading is
     /// only needed when that flips — not for every theme tweak (font
@@ -85,49 +82,15 @@ class WebViewBlockView: BlockAttachmentView {
         loadHTML()
     }
 
-    /// Subclasses override to inject their HTML body.
-    func htmlForBlock() -> String { "" }
-
-    /// Subclasses that need access to local resources return a
-    /// directory URL here. Returning nil keeps the legacy
-    /// `loadHTMLString(_:baseURL:nil)` path.
-    func resourceBaseURL() -> URL? { nil }
-
-    /// Filename used when writing the per-block HTML alongside the
-    /// resource bundle. Default is unique-per-block by source range.
-    private var stagedFilename: String {
-        let kind: String
-        switch block.kind {
-        case .mathBlock: kind = "math"
-        case .mermaid:   kind = "mermaid"
-        case .image:     kind = "image"
-        case .table:     kind = "table"
-        }
-        return "\(kind)-\(stagingID).html"
+    /// Subclasses return the page for `block`, and the prepared folder that
+    /// holds the scripts it loads. The page posts its height to the
+    /// `height` message handler.
+    func page(isDark: Bool) -> (html: String, folder: URL) {
+        fatalError("subclasses provide the page")
     }
 
     private func loadHTML() {
         renderedDark = isDark
-        let bg = isDark ? "#1d1d1f" : "#fafafa"
-        let fg = isDark ? "#e0e0e0" : "#1a1a1a"
-        let html = """
-        <!DOCTYPE html>
-        <html><head>
-        <meta charset="utf-8">
-        <style>
-          html, body { margin: 0; padding: 0; background: \(bg); color: \(fg); font-family: -apple-system, system-ui, sans-serif; overflow: hidden; }
-          body { padding: 4px 8px; }
-        </style>
-        </head><body><div id="content">\(htmlForBlock())</div>
-        <script>
-        function reportHeight() {
-          var h = document.body.scrollHeight;
-          window.webkit.messageHandlers.height.postMessage(h);
-        }
-        window.addEventListener('load', function() { setTimeout(reportHeight, 100); });
-        </script>
-        </body></html>
-        """
         let userContent = webView.configuration.userContentController
         userContent.removeAllScriptMessageHandlers()
         userContent.add(WebViewHeightHandler { [weak self] h in
@@ -138,31 +101,40 @@ class WebViewBlockView: BlockAttachmentView {
             }
         }, name: "height")
 
-        // Subclasses that override loadIntoWebView take control;
-        // otherwise we fall back to the simple inline-HTML path.
-        if loadIntoWebView(webView, isDark: isDark) {
-            return
+        let (html, folder) = page(isDark: isDark)
+        let url = folder.appendingPathComponent("\(block.kind == .mermaid ? "mermaid" : "math")-\(stagingID).html")
+        do {
+            try html.write(to: url, atomically: true, encoding: .utf8)
+            stagedFileURL = url
+            webView.loadFileURL(url, allowingReadAccessTo: folder)
+        } catch {
+            NSLog("PicaMD: failed to stage block HTML: \(error)")
+            webView.loadHTMLString(html, baseURL: nil)
         }
-
-        if let baseURL = resourceBaseURL() {
-            let htmlURL = baseURL.appendingPathComponent(stagedFilename)
-            do {
-                try html.write(to: htmlURL, atomically: true, encoding: .utf8)
-                stagedFileURL = htmlURL   // retained for deinit cleanup
-                webView.loadFileURL(htmlURL, allowingReadAccessTo: baseURL)
-                return
-            } catch {
-                NSLog("PicaMD: failed to stage block HTML: \(error)")
-            }
-        }
-        webView.loadHTMLString(html, baseURL: nil)
     }
 
-    /// Subclasses override for full control of the load pipeline
-    /// (custom HTML + custom file location). Default does nothing
-    /// and yields to the base class's standard path.
-    /// Returning `true` means "I handled the load, base class can stop".
-    func loadIntoWebView(_ webView: WKWebView, isDark: Bool) -> Bool { false }
+    /// VoiceOver reads the block's source.
+    func setAccessibilitySource(_ source: String) {
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityValue(source)
+    }
+
+    /// `source` for a JS template literal inside a <script> element.
+    /// `<\/` is a no-op escape in JS (yields `</`), but the HTML parser no
+    /// longer sees the end tag: a document containing `</script>` would
+    /// otherwise close the element early and run whatever HTML follows.
+    static func templateLiteral(_ source: String) -> String {
+        source
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "`", with: "\\`")
+            .replacingOccurrences(of: "$", with: "\\$")
+            .replacingOccurrences(of: "</", with: "<\\/")
+    }
+
+    static func pageColors(isDark: Bool) -> (background: String, text: String) {
+        isDark ? ("#1d1d1f", "#e0e0e0") : ("#fafafa", "#1a1a1a")
+    }
 
     override func desiredHeight(for width: CGFloat) -> CGFloat {
         max(60, lastHeight + 12)
@@ -171,24 +143,6 @@ class WebViewBlockView: BlockAttachmentView {
     override func appearanceChanged() {
         guard renderedDark != isDark else { return }
         loadHTML()
-    }
-
-    /// Exposed for subclasses that want to register additional script
-    /// message handlers in `loadIntoWebView`.
-    var underlyingWebView: WKWebView { webView }
-
-    /// Re-installs the height handler. Subclasses that take over the
-    /// load pipeline should call this so they still get height updates.
-    func installHeightHandler() {
-        let userContent = webView.configuration.userContentController
-        userContent.removeAllScriptMessageHandlers()
-        userContent.add(WebViewHeightHandler { [weak self] h in
-            guard let self = self else { return }
-            if abs(h - self.lastHeight) > 1 {
-                self.lastHeight = h
-                self.onHeightChange?(h + 16)
-            }
-        }, name: "height")
     }
 }
 

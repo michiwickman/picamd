@@ -18,7 +18,9 @@ struct ContentView: View {
     @State private var headings: [DocumentHeading] = []
     @State private var jumpToken: EditorJumpToken?
     @State private var activeHeadingID: Int?
-    @State private var cursorLocation: Int = 0
+    /// Not a state of its own: only a change of the active heading is
+    /// worth redrawing the window for, not every caret move.
+    @State private var cursor = CursorLocation()
     @State private var frontmatter: Frontmatter = .empty
     /// Inspector fields the front matter can't take a write for.
     @State private var frontmatterLocks: [Frontmatter.Field: String] = [:]
@@ -67,8 +69,13 @@ struct ContentView: View {
                 headings: headings,
                 activeHeadingID: activeHeadingID,
                 accent: Color(nsColor: theme.effectiveAccent),
-                onSelect: jump(to:)
+                // By id: the sidebar isn't redrawn when an edit merely
+                // moves the headings.
+                onSelect: { selected in
+                    if let heading = headings.first(where: { $0.id == selected.id }) { jump(to: heading) }
+                }
             )
+            .equatable()
             .navigationSplitViewColumnWidth(min: WindowColumnLimits.outline.lowerBound,
                                             ideal: min(248, limits.outlineMax),
                                             max: limits.outlineMax)
@@ -169,12 +176,12 @@ struct ContentView: View {
             exportContext.source = { binding.wrappedValue.text }
             exportContext.palette = { store.theme.palette }
         }
-        .onChange(of: document.text) { _, new in
+        .onChange(of: DocumentText(document.text)) { _, new in
             derivedStateTask?.cancel()
             derivedStateTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(EditorTiming.derivedStateDebounceMs))
                 guard !Task.isCancelled else { return }
-                recomputeDerivedState(new)
+                recomputeDerivedState(new.text)
             }
         }
         // Counts are skipped while nothing shows them; catch up when the
@@ -182,7 +189,6 @@ struct ContentView: View {
         .onChange(of: statsVisible) { _, visible in
             if visible { recomputeStats(document.text) }
         }
-        .onChange(of: cursorLocation) { _, _ in updateActiveHeading() }
         .onChange(of: headings) { _, _ in updateActiveHeading() }
     }
 
@@ -277,7 +283,9 @@ struct ContentView: View {
         let radius: CGFloat = isCard ? EditorLayout.tahoeCardCornerRadius : 0
         MarkdownTextView(text: $document.text,
                          jumpToken: $jumpToken,
-                         cursorLocation: $cursorLocation,
+                         cursorLocation: Binding(
+                            get: { cursor.location },
+                            set: { cursor.location = $0; updateActiveHeading() }),
                          theme: theme,
                          focusMode: focusMode,
                          typewriterMode: typewriterMode,
@@ -473,7 +481,7 @@ struct ContentView: View {
 
     /// Mark the heading at the caret active in the outline.
     private func updateActiveHeading() {
-        let id = Self.activeHeadingID(in: headings, cursor: cursorLocation)
+        let id = Self.activeHeadingID(in: headings, cursor: cursor.location)
         if activeHeadingID != id {
             activeHeadingID = id
         }
@@ -491,6 +499,22 @@ struct ContentView: View {
             }
         }
         return match?.id
+    }
+}
+
+@MainActor
+private final class CursorLocation {
+    var location = 0
+}
+
+/// The document's text for `onChange`, compared literally: see
+/// `String.isIdentical(to:)`.
+private struct DocumentText: Equatable {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    static func == (lhs: DocumentText, rhs: DocumentText) -> Bool {
+        lhs.text.isIdentical(to: rhs.text)
     }
 }
 

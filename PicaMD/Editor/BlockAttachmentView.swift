@@ -15,7 +15,8 @@ class BlockAttachmentView: NSView {
     /// it down — otherwise the open cell editor would be destroyed mid-edit
     /// and Tab-chaining would lose its target.
     var block: ExtractedBlock {
-        didSet { contentDidChange() }
+        // Every pass hands over the block; most only moved it.
+        didSet { if !block.payload.isIdentical(to: oldValue.payload) { contentDidChange() } }
     }
     var documentURL: URL?
 

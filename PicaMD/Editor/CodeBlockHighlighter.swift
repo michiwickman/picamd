@@ -13,7 +13,7 @@ struct CodeBlockHighlighter {
     /// Apply token colours for every fenced code block whose range
     /// intersects `viewportRange` (or for all blocks when nil).
     static func highlight(
-        textStorage: NSTextStorage,
+        textStorage: some AttributeWriter,
         source: String,
         codeBlocks: [NSRange],
         isDark: Bool,

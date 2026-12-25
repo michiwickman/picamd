@@ -137,3 +137,14 @@ enum EditorPreferences {
         ])
     }
 }
+
+extension BlockKind {
+    var defaultHeight: CGFloat {
+        switch self {
+        case .table: return EditorBlockDefaults.table
+        case .image: return EditorBlockDefaults.image
+        case .mathBlock: return EditorBlockDefaults.mathBlock
+        case .mermaid: return EditorBlockDefaults.mermaid
+        }
+    }
+}

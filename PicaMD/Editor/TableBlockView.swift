@@ -68,9 +68,7 @@ final class TableBlockView: BlockAttachmentView {
     }
 
     override func desiredHeight(for width: CGFloat) -> CGFloat {
-        guard let parsed = block.parseTable() else { return rowHeight }
-        let layout = computeLayout(parsed: parsed, width: width)
-        return layout.total
+        layout(width: width)?.total ?? rowHeight
     }
 
     /// Per-row heights for a given available width. Each row is as tall as
@@ -96,6 +94,25 @@ final class TableBlockView: BlockAttachmentView {
     /// several times, so the scroll path must not run one per tick.
     private(set) static var layoutPassCountForTesting = 0
 
+    /// The block's cells, nil when it doesn't parse as a table; parsed once
+    /// per content.
+    private var table: ParsedTable? {
+        if let parsedTable { return parsedTable }
+        parsedTable = block.parseTable()
+        return parsedTable
+    }
+    private var parsedTable: ParsedTable?
+    /// Measuring, drawing and hit testing all ask for the same one.
+    private var lastLayout: (width: CGFloat, layout: TableLayout)?
+
+    private func layout(width: CGFloat) -> TableLayout? {
+        guard let table else { return nil }
+        if let lastLayout, lastLayout.width == width { return lastLayout.layout }
+        let layout = computeLayout(parsed: table, width: width)
+        lastLayout = (width, layout)
+        return layout
+    }
+
     private func computeLayout(parsed: ParsedTable, width: CGFloat) -> TableLayout {
         Self.layoutPassCountForTesting += 1
         // Widest row wins, not just the first one: a later row with an extra
@@ -107,20 +124,33 @@ final class TableBlockView: BlockAttachmentView {
                                columnXs: [0], headerHeight: rowHeight,
                                rowHeights: [], total: rowHeight)
         }
-        let columnWidths = distribute(
-            natural: naturalColumnWidths(parsed: parsed, columnCount: columnCount),
-            floors: minimumColumnWidths(parsed: parsed, columnCount: columnCount),
-            available: width
-        )
+        // The same strings the cells are drawn with, so `**M1**` measures
+        // as a bold "M1" rather than as six literal characters.
+        func strings(_ cells: [String], _ font: NSFont) -> [NSAttributedString] {
+            cells.map { wrappedCellString($0, font: font, color: .labelColor, alignment: .left) }
+        }
+        let header = strings(parsed.headers, headerFont)
+        let rows = parsed.rows.map { strings($0, bodyFont) }
+        // Per column: what it would need to render on a single line, and
+        // the narrowest it can get before words break in the middle. A flat
+        // minimum is not enough: with one very greedy neighbour, a column
+        // holding "Physikalisches" was squeezed to 56 pt and rendered as
+        // "Phys / ikali / sche / s".
+        var natural = [CGFloat](repeating: 0, count: columnCount)
+        var floors = natural
+        for cells in [header] + rows {
+            for (col, text) in cells.enumerated() {
+                natural[col] = max(natural[col], ceil(text.size().width) + 2 * cellHPadding)
+                floors[col] = max(floors[col], Self.longestUnbreakableWidth(in: text) + 2 * cellHPadding)
+            }
+        }
+        let columnWidths = distribute(natural: natural, floors: floors, available: width)
         var columnXs: [CGFloat] = []
         var x: CGFloat = 0
         for w in columnWidths { columnXs.append(x); x += w }
 
-        let headerHeight = rowHeightFor(cells: parsed.headers, font: headerFont,
-                                        columnWidths: columnWidths)
-        let rowHeights = parsed.rows.map {
-            rowHeightFor(cells: $0, font: bodyFont, columnWidths: columnWidths)
-        }
+        let headerHeight = rowHeightFor(cells: header, columnWidths: columnWidths)
+        let rowHeights = rows.map { rowHeightFor(cells: $0, columnWidths: columnWidths) }
         // Pure content height. Vertical padding is owned solely by
         // `EditorLayout.blockOverlayHeightPadding` — see there. Adding a
         // second, private +8 here (which `draw()` never read back) left a
@@ -129,56 +159,6 @@ final class TableBlockView: BlockAttachmentView {
         return TableLayout(columnCount: columnCount, columnWidths: columnWidths,
                            columnXs: columnXs, headerHeight: headerHeight,
                            rowHeights: rowHeights, total: total)
-    }
-
-    /// What each column would need to render on a single line, padding
-    /// included. Measured from the same inline-parsed attributed string the
-    /// cell is actually drawn with, so `**M1**` measures as a bold "M1"
-    /// rather than as six literal characters.
-    private func naturalColumnWidths(parsed: ParsedTable, columnCount: Int) -> [CGFloat] {
-        var natural = [CGFloat](repeating: 0, count: columnCount)
-        func note(_ cells: [String], _ font: NSFont) {
-            for (col, text) in cells.enumerated() where col < columnCount {
-                let s = wrappedCellString(text, font: font, color: .labelColor, alignment: .left)
-                natural[col] = max(natural[col], ceil(s.size().width) + 2 * cellHPadding)
-            }
-        }
-        note(parsed.headers, headerFont)
-        for row in parsed.rows { note(row, bodyFont) }
-        return natural
-    }
-
-    /// Turn per-column natural widths into the widths actually used.
-    ///
-    /// The previous model gave every column `available / columnCount`. On real
-    /// documents that misallocates badly: in a "Nr. | Parameter | Ausprägungen"
-    /// table the number column needs ~74 pt and was handed 552, while the prose
-    /// column needed ~2150 pt and was handed the same 552 — so it wrapped to
-    /// several lines while a third of the table sat empty. Across the author's
-    /// documents the uniform model misallocated roughly 600 pt per table, and
-    /// the trailing column was the most visibly over-wide.
-    ///
-    /// Instead: a column asking for no more than its fair share gets exactly
-    /// what it asked for, and the freed space goes to the columns that wanted
-    /// more, in proportion to how much more they wanted.
-    /// The narrowest a column can get before it starts breaking words in the
-    /// middle. Measured from the longest single word the column contains — a
-    /// flat minimum is not enough: with one very greedy neighbour, a column
-    /// holding "Physikalisches" was squeezed to 56 pt and rendered as
-    /// "Phys / ikali / sche / s", which reads as a broken layout rather than
-    /// a tight one. Capped at the natural width so a column never claims more
-    /// than it could ever use.
-    private func minimumColumnWidths(parsed: ParsedTable, columnCount: Int) -> [CGFloat] {
-        var floors = [CGFloat](repeating: 0, count: columnCount)
-        func note(_ cells: [String], _ font: NSFont) {
-            for (col, text) in cells.enumerated() where col < columnCount {
-                let s = wrappedCellString(text, font: font, color: .labelColor, alignment: .left)
-                floors[col] = max(floors[col], Self.longestUnbreakableWidth(in: s))
-            }
-        }
-        note(parsed.headers, headerFont)
-        for row in parsed.rows { note(row, bodyFont) }
-        return floors.map { $0 + 2 * cellHPadding }
     }
 
     /// Width of the widest run the line breaker can't split: text between
@@ -220,6 +200,19 @@ final class TableBlockView: BlockAttachmentView {
         return longest
     }
 
+    /// Turn per-column natural widths into the widths actually used.
+    ///
+    /// The previous model gave every column `available / columnCount`. On real
+    /// documents that misallocates badly: in a "Nr. | Parameter | Ausprägungen"
+    /// table the number column needs ~74 pt and was handed 552, while the prose
+    /// column needed ~2150 pt and was handed the same 552 — so it wrapped to
+    /// several lines while a third of the table sat empty. Across the author's
+    /// documents the uniform model misallocated roughly 600 pt per table, and
+    /// the trailing column was the most visibly over-wide.
+    ///
+    /// Instead: a column asking for no more than its fair share gets exactly
+    /// what it asked for, and the freed space goes to the columns that wanted
+    /// more, in proportion to how much more they wanted.
     private func distribute(natural: [CGFloat], floors rawFloors: [CGFloat],
                             available: CGFloat) -> [CGFloat] {
         let count = natural.count
@@ -301,13 +294,11 @@ final class TableBlockView: BlockAttachmentView {
 
     /// Row height for a set of cells, each measured against ITS OWN column
     /// width. The row is as tall as its tallest wrapped cell.
-    private func rowHeightFor(cells: [String], font: NSFont,
-                              columnWidths: [CGFloat]) -> CGFloat {
+    private func rowHeightFor(cells: [NSAttributedString], columnWidths: [CGFloat]) -> CGFloat {
         var maxTextHeight: CGFloat = 0
         for (col, text) in cells.enumerated() where col < columnWidths.count {
             let cellTextWidth = max(1, columnWidths[col] - 2 * cellHPadding)
-            let attr = wrappedCellString(text, font: font, color: .labelColor, alignment: .left)
-            let rect = attr.boundingRect(
+            let rect = text.boundingRect(
                 with: NSSize(width: cellTextWidth, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]
             )
@@ -326,8 +317,7 @@ final class TableBlockView: BlockAttachmentView {
     /// text view's glyph positions: those point at the concealed 0.01 pt
     /// source glyphs and have nothing to do with where the cell is painted.
     func cellAt(_ point: NSPoint) -> (row: Int, col: Int, rect: NSRect)? {
-        guard let parsed = block.parseTable() else { return nil }
-        let layout = computeLayout(parsed: parsed, width: bounds.width)
+        guard let layout = layout(width: bounds.width) else { return nil }
         guard layout.columnCount > 0, !layout.columnWidths.isEmpty else { return nil }
 
         guard let col = (0..<layout.columnWidths.count).first(where: { c in
@@ -356,8 +346,7 @@ final class TableBlockView: BlockAttachmentView {
     /// Where a given cell is drawn, for placing the in-place editor. Uses the
     /// same layout as `draw()` and `cellAt(_:)`, so all three agree.
     func cellRect(row: Int, col: Int) -> NSRect? {
-        guard let parsed = block.parseTable() else { return nil }
-        let layout = computeLayout(parsed: parsed, width: bounds.width)
+        guard let layout = layout(width: bounds.width) else { return nil }
         guard col >= 0, col < layout.columnWidths.count else { return nil }
         let headerBottom = bounds.height - layout.headerHeight
         if row < 0 {
@@ -432,19 +421,16 @@ final class TableBlockView: BlockAttachmentView {
 
     /// Test-only: the column widths this table resolves to at `width`.
     func columnWidthsForTesting(width: CGFloat) -> [CGFloat] {
-        guard let parsed = block.parseTable() else { return [] }
-        return computeLayout(parsed: parsed, width: width).columnWidths
+        layout(width: width)?.columnWidths ?? []
     }
 
     /// Test-only: the column count this table resolves to at `width`.
     func columnCountForTesting(width: CGFloat) -> Int {
-        guard let parsed = block.parseTable() else { return 0 }
-        return computeLayout(parsed: parsed, width: width).columnCount
+        layout(width: width)?.columnCount ?? 0
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let parsed = block.parseTable() else { return }
-        let layout = computeLayout(parsed: parsed, width: bounds.width)
+        guard let parsed = table, let layout = layout(width: bounds.width) else { return }
         let columnCount = layout.columnCount
         guard columnCount > 0 else { return }
 
@@ -540,8 +526,7 @@ final class TableBlockView: BlockAttachmentView {
     /// How far the table can scroll sideways: its columns' total width
     /// beyond the view, 0 when it fits.
     var horizontalOverflow: CGFloat {
-        guard let parsed = block.parseTable() else { return 0 }
-        let widths = computeLayout(parsed: parsed, width: bounds.width).columnWidths
+        guard let widths = layout(width: bounds.width)?.columnWidths else { return 0 }
         // A fitting table's widths sum to the width up to float drift.
         let overflow = widths.reduce(0, +) - bounds.width
         return overflow > 0.5 ? overflow : 0
@@ -563,8 +548,7 @@ final class TableBlockView: BlockAttachmentView {
     /// Scroll so the column is in view, for the cell editor moving with Tab
     /// or opening on a partly hidden cell.
     func scrollColumnToVisible(_ col: Int) {
-        guard let parsed = block.parseTable() else { return }
-        let layout = computeLayout(parsed: parsed, width: bounds.width)
+        guard let layout = layout(width: bounds.width) else { return }
         guard col >= 0, col < layout.columnWidths.count else { return }
         let left = layout.columnXs[col]
         let right = left + layout.columnWidths[col]
@@ -602,6 +586,8 @@ final class TableBlockView: BlockAttachmentView {
     }
 
     override func contentDidChange() {
+        parsedTable = nil
+        lastLayout = nil
         super.contentDidChange()
         if bounds.origin.x != 0 { horizontalScrollOffset = bounds.origin.x }
     }

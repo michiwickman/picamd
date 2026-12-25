@@ -7,11 +7,19 @@ import SwiftUI
 /// label colours, which follow Settings ▸ Appearance (the window chrome),
 /// not the editor palette. The active row is tinted with the theme
 /// accent (decision C4: accent in selection lists).
-struct OutlineSidebar: View {
+struct OutlineSidebar: View, Equatable {
     let headings: [DocumentHeading]
     let activeHeadingID: Int?
     let accent: Color
     let onSelect: (DocumentHeading) -> Void
+
+    /// What it shows, without where the headings are: typing above them
+    /// moves every one, and rebuilding all rows for that cost more than
+    /// the edit itself.
+    nonisolated static func == (lhs: OutlineSidebar, rhs: OutlineSidebar) -> Bool {
+        lhs.activeHeadingID == rhs.activeHeadingID && lhs.accent == rhs.accent
+            && lhs.headings.elementsEqual(rhs.headings) { $0.id == $1.id && $0.level == $1.level && $0.text == $1.text }
+    }
 
     /// Leading text inset of a row: 10, 24, 38 … for H1, H2, H3 (board
     /// `Main`). It comes on top of the row's own 10 pt margin.

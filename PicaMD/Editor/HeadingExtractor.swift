@@ -14,15 +14,9 @@ struct DocumentHeading: Identifiable, Equatable, Sendable {
 /// snippet doesn't end up in the outline.
 enum HeadingExtractor {
 
-    private static let headingRegex = try! NSRegularExpression(
-        pattern: #"^(#{1,6})[ \t]+(.+?)[ \t]*#*$"#,
-        options: [.anchorsMatchLines]
-    )
-    private static let fencedCodeRegex = try! NSRegularExpression(
-        pattern: #"(?m)^([`~]{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$"#,
-        options: []
-    )
-
+    /// Every character a pattern of `DocumentSearch.visibleText` or an
+    /// HTML tag starts with.
+    private static let markup = Set("<>#*_`$[!~=-".utf16)
     private static let htmlTagRegex = try! NSRegularExpression(pattern: "</?[a-zA-Z][^>]*>")
 
     /// Strip Markdown and HTML markup from a heading title so the outline
@@ -32,6 +26,10 @@ enum HeadingExtractor {
     /// deleted), and no longer compiles nine regexes per heading on
     /// every keystroke.
     static func plainText(from source: String) -> String {
+        // Most titles have no markup at all.
+        guard source.utf16.contains(where: { markup.contains($0) }) else {
+            return source.trimmingCharacters(in: .whitespaces)
+        }
         let range = NSRange(location: 0, length: (source as NSString).length)
         let withoutTags = htmlTagRegex.stringByReplacingMatches(in: source, range: range, withTemplate: "")
         return DocumentSearch.visibleText(from: withoutTags).text
@@ -39,57 +37,27 @@ enum HeadingExtractor {
     }
 
     static func extract(from source: String) -> [DocumentHeading] {
-        guard !source.isEmpty else { return [] }
-        let nsString = source as NSString
-        let fullRange = NSRange(location: 0, length: nsString.length)
-
-        // First find all fenced code-block ranges so we can skip headings
-        // inside them.
-        var protected: [NSRange] = []
-        fencedCodeRegex.enumerateMatches(in: source, options: [], range: fullRange) { match, _, _ in
-            if let m = match { protected.append(m.range) }
-        }
-        // A `# comment` line in the YAML front matter is not a heading.
-        if let front = Frontmatter.fenceRegex.firstMatch(in: source, range: fullRange) {
-            protected.append(front.range)
-        }
-        func inProtected(_ loc: Int) -> Bool {
-            for r in protected {
-                if NSLocationInRange(loc, r) { return true }
+        let scan = MarkdownScan(source)
+        let ns = scan.source as NSString
+        // A `# comment` in a code block or in the YAML front matter is
+        // not a heading.
+        let code = scan.matches(MarkdownRegexes.fencedCode, at: scan.fences).map(\.range)
+        let body = Frontmatter.fenceRegex
+            .firstMatch(in: scan.source, range: NSRange(location: 0, length: scan.length))
+            .map { NSMaxRange($0.range) } ?? 0
+        return scan.matches(MarkdownRegexes.heading, at: scan.headings)
+            .filter { $0.range.location >= body && !$0.range.startsInside(ascending: code) }
+            .enumerated().map { id, match in
+                let title = match.range(at: 3)
+                return DocumentHeading(
+                    id: id,
+                    level: match.range(at: 1).length,
+                    // The text the outline shows, not raw `**Bold**` or
+                    // `<u>tag</u>`.
+                    text: plainText(from: ns.substring(with: title).trimmingCharacters(in: .whitespaces)),
+                    // The whole line, so click-to-jump can scroll to it.
+                    lineRange: ns.lineRange(for: NSRange(location: match.range.location, length: 0)),
+                    titleLocation: title.location)
             }
-            return false
-        }
-
-        var results: [DocumentHeading] = []
-        var nextID = 0
-        headingRegex.enumerateMatches(in: source, options: [], range: fullRange) { match, _, _ in
-            guard let m = match else { return }
-            // The heading marker (`#`s) must start at the beginning of a
-            // line — the regex's anchorsMatchLines option enforces that.
-            // We additionally skip if the match is inside a fenced code
-            // block.
-            if inProtected(m.range.location) { return }
-
-            let hashes = m.range(at: 1)
-            let titleRange = m.range(at: 2)
-            let level = hashes.length
-            let rawTitle = nsString.substring(with: titleRange)
-                .trimmingCharacters(in: .whitespaces)
-            // Strip Markdown / HTML markup so the outline shows the
-            // user-facing prose, not raw `**Bold**` or `<u>tag</u>`.
-            let title = Self.plainText(from: rawTitle)
-            // The line range so click-to-jump can scroll to the entire line.
-            let lineRange = nsString.lineRange(for: NSRange(location: m.range.location, length: 0))
-
-            results.append(DocumentHeading(
-                id: nextID,
-                level: level,
-                text: title,
-                lineRange: lineRange,
-                titleLocation: titleRange.location
-            ))
-            nextID += 1
-        }
-        return results
     }
 }

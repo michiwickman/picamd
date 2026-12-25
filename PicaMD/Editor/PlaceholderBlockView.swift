@@ -47,14 +47,9 @@ final class PlaceholderBlockView: BlockAttachmentView {
     }
 
     override func desiredHeight(for width: CGFloat) -> CGFloat {
-        // Mirror the kind's default height so swapping placeholder ↔
-        // real view doesn't cause a layout jump.
-        switch block.kind {
-        case .table: return EditorBlockDefaults.table
-        case .image: return EditorBlockDefaults.image
-        case .mathBlock: return EditorBlockDefaults.mathBlock
-        case .mermaid: return EditorBlockDefaults.mermaid
-        }
+        // The kind's default height, so swapping placeholder ↔ real view
+        // doesn't cause a layout jump.
+        block.kind.defaultHeight
     }
 
     override func appearanceChanged() {

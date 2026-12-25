@@ -78,16 +78,6 @@ enum MathRenderingBundle {
         }
     }
 
-    /// True if KaTeX is staged and ready. We can render math math
-    /// regardless (it just falls back to source-as-pre when KaTeX
-    /// isn't loaded), but the indicator is useful in the WebView's
-    /// fallback handler.
-    static var isAvailable: Bool {
-        FileManager.default.fileExists(
-            atPath: cacheDir.appendingPathComponent("katex.min.js").path
-        )
-    }
-
     private static func copyIfMissing(_ src: URL, to dst: URL) {
         let fm = FileManager.default
         guard !fm.fileExists(atPath: dst.path) else { return }
