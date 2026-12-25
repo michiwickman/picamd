@@ -8,48 +8,31 @@ struct EditorSettingsPane: View {
     @AppStorage(EditorPreferences.smartPunctuationKey) private var smartPunctuation = false
     @State private var confirmingReset = false
 
-    private var theme: EditorTheme { themeStore.theme }
-
     var body: some View {
         Form {
             Section("Headings") {
-                Picker("Heading scale", selection: Binding(
-                    get: { theme.headingScale },
-                    set: { themeStore.setHeadingScale($0) }
-                )) {
+                Picker("Heading scale", selection: themeStore.binding(\.headingScale)) {
                     ForEach(HeadingScale.allCases) { Text($0.displayName).tag($0) }
                 }
                 .pickerStyle(.segmented)
 
                 // The rule is drawn under H1 and H2 (SyntaxHighlighter,
                 // `level <= 2`); the label used to say H1 only.
-                Toggle("Hairline under H1 and H2", isOn: Binding(
-                    get: { theme.headingRule },
-                    set: { themeStore.setHeadingRule($0) }
-                ))
+                Toggle("Hairline under H1 and H2", isOn: themeStore.binding(\.headingRule))
             }
 
             Section("Blocks") {
-                Picker("Code block style", selection: Binding(
-                    get: { theme.codeStyle },
-                    set: { themeStore.setCodeStyle($0) }
-                )) {
+                Picker("Code block style", selection: themeStore.binding(\.codeStyle)) {
                     ForEach(CodeBlockStyle.allCases) { Text($0.displayName).tag($0) }
                 }
             }
 
             Section {
-                Toggle(isOn: Binding(
-                    get: { theme.cardLayout },
-                    set: { themeStore.setCardLayout($0) }
-                )) {
+                Toggle(isOn: themeStore.binding(\.cardLayout)) {
                     Text("Card layout")
                     Text("Draws the page as a card on a tinted background, the Tahoe look.")
                 }
-                Toggle("Show word count", isOn: Binding(
-                    get: { theme.showStatusBar },
-                    set: { themeStore.setShowStatusBar($0) }
-                ))
+                Toggle("Show word count", isOn: themeStore.binding(\.showStatusBar))
             } header: {
                 Text("Window")
             }

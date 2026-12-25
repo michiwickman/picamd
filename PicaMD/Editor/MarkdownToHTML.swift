@@ -32,13 +32,7 @@ enum MarkdownToHTML {
                         palette: Palette? = nil) -> String {
         // Strip frontmatter from the body but mine its `title` first.
         let fm = Frontmatter.build(from: source)
-        let nsSource = source as NSString
-        let body: String = {
-            guard let fmRange = fm.range else { return source }
-            let after = NSRange(location: NSMaxRange(fmRange),
-                                length: nsSource.length - NSMaxRange(fmRange))
-            return nsSource.substring(with: after)
-        }()
+        let body = fm.range.map { (source as NSString).substring(from: NSMaxRange($0)) } ?? source
 
         // Pre-processing pipeline. Order matters: footnotes turn `[^id]`
         // into HTML refs and strip the `[^id]: …` definition lines into
@@ -74,24 +68,31 @@ enum MarkdownToHTML {
 
     // MARK: - Helpers
 
+    private static let highlightRegex = try! NSRegularExpression(pattern: #"==([^=\n]+?)=="#)
+    private static let footnoteDefinitionRegex = try! NSRegularExpression(
+        pattern: #"(?m)^\[\^([^\]]+)\]:[ \t]+[\s\S]*?(?=\n\n|\n\[\^|\z)"#)
+    private static let footnoteRefRegex = try! NSRegularExpression(pattern: #"\[\^([^\]]+)\]"#)
+
     private static func preprocessHighlights(_ source: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: #"==([^=\n]+?)=="#) else {
-            return source
-        }
         let nsSource = source as NSString
         let result = NSMutableString(string: source)
         let code = FootnoteIndex.codeRanges(in: source)
-        let matches = regex.matches(in: source, options: [],
-                                     range: NSRange(location: 0, length: nsSource.length))
+        let matches = highlightRegex.matches(in: source, range: NSRange(location: 0, length: nsSource.length))
             // `if (a == b || c == d)` in code is code, not a highlight.
             .filter { m in !code.contains { NSIntersectionRange($0, m.range).length > 0 } }
         // Replace right-to-left so earlier-match indexes stay valid.
         for m in matches.reversed() {
-            guard m.numberOfRanges >= 2 else { continue }
             let inner = nsSource.substring(with: m.range(at: 1))
             result.replaceCharacters(in: m.range, with: "<mark>\(inner)</mark>")
         }
         return result as String
+    }
+
+    /// Matches that don't start inside a code block or code span.
+    private static func matchesOutsideCode(_ regex: NSRegularExpression, in source: String) -> [NSTextCheckingResult] {
+        let code = FootnoteIndex.codeRanges(in: source)
+        return regex.matches(in: source, range: NSRange(location: 0, length: (source as NSString).length))
+            .filter { m in !code.contains { NSLocationInRange(m.range.location, $0) } }
     }
 
     /// Replace `[^id]` references with `<sup class="footnote-ref">…`
@@ -108,53 +109,27 @@ enum MarkdownToHTML {
         // 1. Strip every `[^id]:` definition line up through the next
         //    blank line (or the next def line). We work from the
         //    bottom up so earlier indexes stay valid.
-        if let defRegex = try? NSRegularExpression(
-            pattern: #"(?m)^\[\^([^\]]+)\]:[ \t]+[\s\S]*?(?=\n\n|\n\[\^|\z)"#
-        ) {
-            let defCode = FootnoteIndex.codeRanges(in: result as String)
-            let matches = defRegex.matches(
-                in: result as String,
-                options: [],
-                range: NSRange(location: 0, length: result.length)
-            ).filter { m in !defCode.contains { NSLocationInRange(m.range.location, $0) } }
-            for m in matches.reversed() {
-                // Drop the trailing blank line too (regex stops *at* `\n\n`)
-                // by extending one extra newline if there's one right after.
-                var dropRange = m.range
-                let endLoc = NSMaxRange(dropRange)
-                if endLoc < result.length,
-                   result.character(at: endLoc) == 10 {  // '\n'
-                    dropRange.length += 1
-                }
-                result.replaceCharacters(in: dropRange, with: "")
+        for m in matchesOutsideCode(footnoteDefinitionRegex, in: source).reversed() {
+            // Drop the trailing blank line too (regex stops *at* `\n\n`)
+            // by extending one extra newline if there's one right after.
+            var dropRange = m.range
+            let endLoc = NSMaxRange(dropRange)
+            if endLoc < result.length,
+               result.character(at: endLoc) == 10 {  // '\n'
+                dropRange.length += 1
             }
+            result.replaceCharacters(in: dropRange, with: "")
         }
 
         // 2. Replace every `[^id]` ref (in the now-shorter source) with
         //    a numbered <sup><a> link. Re-build a fresh ref-list
         //    against the current `result` to keep ranges valid.
-        let refRegex = try? NSRegularExpression(pattern: #"\[\^([^\]]+)\]"#)
-        guard let refRegex = refRegex else { return result as String }
-        let refCode = FootnoteIndex.codeRanges(in: result as String)
-        let refMatches = refRegex.matches(
-            in: result as String,
-            options: [],
-            range: NSRange(location: 0, length: result.length)
-        ).filter { m in !refCode.contains { NSLocationInRange(m.range.location, $0) } }
         // Map `id` → 1-based number. First-encountered wins.
-        var idToNumber: [String: Int] = [:]
-        var counter = 0
-        let refs: [(NSRange, String, Int)] = refMatches.compactMap { m in
-            guard m.numberOfRanges >= 2 else { return nil }
-            let id = (result as NSString).substring(with: m.range(at: 1))
-            let n: Int
-            if let existing = idToNumber[id] {
-                n = existing
-            } else {
-                counter += 1
-                idToNumber[id] = counter
-                n = counter
-            }
+        var numbers: [String: Int] = [:]
+        let refs = matchesOutsideCode(footnoteRefRegex, in: result as String).map { m in
+            let id = result.substring(with: m.range(at: 1))
+            let n = numbers[id] ?? numbers.count + 1
+            numbers[id] = n
             return (m.range, id, n)
         }
         for (range, id, n) in refs.reversed() {
@@ -242,10 +217,9 @@ enum MarkdownToHTML {
     static func decodeNumericEntities(_ s: String) -> String {
         guard s.contains("&") else { return s }
         let ns = s as NSString
-        let regex = entityRegex
         var out = ""
         var last = 0
-        for m in regex.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+        for m in entityRegex.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
             out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
             let whole = ns.substring(with: m.range)
             if whole.lowercased() == "&colon;" {
@@ -268,18 +242,9 @@ enum MarkdownToHTML {
         // Stable ordering: walk refs in document order, dedup by id,
         // emit definitions in the order they were first referenced.
         var seen = Set<String>()
-        var ordered: [String] = []
-        for ref in index.refs where !seen.contains(ref.id) {
-            seen.insert(ref.id)
-            ordered.append(ref.id)
-        }
-        // Append any defined-but-unreferenced ids at the end so the
-        // user doesn't lose definitions that drifted from their refs.
-        for id in index.definitions.keys where !seen.contains(id) {
-            seen.insert(id)
-            ordered.append(id)
-        }
-        guard !ordered.isEmpty else { return "" }
+        // Any defined-but-unreferenced ids go at the end so the user
+        // doesn't lose definitions that drifted from their refs.
+        let ordered = (index.refs.map(\.id) + index.definitions.keys).filter { seen.insert($0).inserted }
 
         var html = "<section class=\"footnotes\" role=\"doc-endnotes\">\n"
         html += "<hr>\n<ol>\n"
@@ -306,12 +271,7 @@ enum MarkdownToHTML {
     }
 
     private static func firstHeadingText(in doc: Document) -> String? {
-        for child in doc.children {
-            if let h = child as? Heading {
-                return h.plainText
-            }
-        }
-        return nil
+        doc.children.lazy.compactMap { $0 as? Heading }.first?.plainText
     }
 
     /// Wrap rendered body HTML in a portable standalone document.
@@ -358,15 +318,14 @@ enum MarkdownToHTML {
 
     private static func embeddedCSS(palette: Palette?) -> String {
         if let p = palette {
-            return embeddedCSS(
-                bg: p.bg.cssHex,
-                fg: p.fg.cssHex,
-                muted: p.fgMuted.cssHex,
-                accent: p.accent.cssHex,
-                codeBg: p.codeBg.cssHex,
-                codeFg: p.codeFg.cssHex,
-                rule: p.rule.cssHex
-            )
+            return """
+            :root {
+                --bg: \(p.bg.opaqueHex); --fg: \(p.fg.opaqueHex); --muted: \(p.fgMuted.opaqueHex);
+                --accent: \(p.accent.opaqueHex); --code-bg: \(p.codeBg.opaqueHex); --code-fg: \(p.codeFg.opaqueHex);
+                --rule: \(p.rule.opaqueHex);
+            }
+            \(commonCSS)
+            """
         }
         // System-default: respect the viewer's light/dark preference.
         return """
@@ -384,19 +343,6 @@ enum MarkdownToHTML {
             }
             \(commonCSS)
             """
-    }
-
-    private static func embeddedCSS(bg: String, fg: String, muted: String,
-                                     accent: String, codeBg: String, codeFg: String,
-                                     rule: String) -> String {
-        """
-        :root {
-            --bg: \(bg); --fg: \(fg); --muted: \(muted);
-            --accent: \(accent); --code-bg: \(codeBg); --code-fg: \(codeFg);
-            --rule: \(rule);
-        }
-        \(commonCSS)
-        """
     }
 
     private static let commonCSS: String = """
@@ -443,6 +389,25 @@ enum MarkdownToHTML {
         a.footnote-back:hover { opacity: 1; }
     """
 
+    /// What `sanitizeHTML` deletes, in this order, and what goes in its place.
+    private static let strippedMarkup: [(regex: NSRegularExpression, template: String)] =
+        // 1. Dangerous elements including all their content, then the
+        //    self-closing / void forms: <embed …> <object …>.
+        ["script", "style", "iframe", "object", "embed"].flatMap { tag in
+            [(try! NSRegularExpression(pattern: "<\(tag)(\\s[^>]*)?>.*?</\(tag)>",
+                                       options: [.caseInsensitive, .dotMatchesLineSeparators]), ""),
+             (try! NSRegularExpression(pattern: "<\(tag)(\\s[^>]*)?(/)?>?", options: [.caseInsensitive]), "")]
+        }
+        // 2. on* event-handler attributes of the surviving tags. Matches
+        //    single- and double-quoted values, and unquoted. `/` and quotes
+        //    separate attributes too (`<svg/onload=…>`).
+        + [(try! NSRegularExpression(pattern: #"[\s/"']+on[a-zA-Z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]*)"#,
+                                    options: [.caseInsensitive]), " ")]
+
+    private static let urlAttributeRegex = try! NSRegularExpression(
+        pattern: #"\b(href|src|action|formaction|xlink:href|data)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#,
+        options: [.caseInsensitive])
+
     /// Sanitize a raw HTML string that came from a user-authored Markdown
     /// document. This is necessary because .md files may be untrusted
     /// (received by mail, downloaded from the web, cloned from an unknown
@@ -466,43 +431,13 @@ enum MarkdownToHTML {
     static func sanitizeHTML(_ html: String) -> String {
         var s = html
 
-        // 1. Remove dangerous block elements including all their content.
-        //    Pattern: <tag …> … </tag> (case-insensitive, dot matches
-        //    newlines via `.dotMatchesLineSeparators`).
-        let dangerousTags = ["script", "style", "iframe", "object", "embed"]
         // Repeat until nothing changes: removing an inner tag can splice
         // a new one together (`<scr<script>…</script>ipt>`).
         for _ in 0..<8 {
             let before = s
-            for tag in dangerousTags {
-                let pattern = "<\(tag)(\\s[^>]*)?>.*?</\(tag)>"
-                if let re = try? NSRegularExpression(
-                    pattern: pattern,
-                    options: [.caseInsensitive, .dotMatchesLineSeparators]
-                ) {
-                    let range = NSRange(s.startIndex..., in: s)
-                    s = re.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: "")
-                }
-                // Also remove self-closing / void forms: <embed …> <object …>
-                let voidPattern = "<\(tag)(\\s[^>]*)?(/)?>?"
-                if let re = try? NSRegularExpression(
-                    pattern: voidPattern,
-                    options: [.caseInsensitive]
-                ) {
-                    let range = NSRange(s.startIndex..., in: s)
-                    s = re.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: "")
-                }
-            }
-
-            // 2. Strip on* event-handler attributes from surviving tags.
-            //    Matches both single- and double-quoted values, and unquoted.
-            //    `/` and quotes separate attributes too (`<svg/onload=…>`).
-            if let re = try? NSRegularExpression(
-                pattern: #"[\s/"']+on[a-zA-Z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]*)"#,
-                options: [.caseInsensitive]
-            ) {
-                let range = NSRange(s.startIndex..., in: s)
-                s = re.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: " ")
+            for (regex, template) in strippedMarkup {
+                s = regex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s),
+                                                   withTemplate: template)
             }
             if s == before { break }
         }
@@ -510,26 +445,19 @@ enum MarkdownToHTML {
         // 3. Neutralise script-capable URLs in href/src/action/… — after
         //    decoding entities and dropping whitespace, so
         //    `jav&#x61;script:` and `java\tscript:` are caught too.
-        if let re = try? NSRegularExpression(
-            pattern: #"\b(href|src|action|formaction|xlink:href|data)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#,
-            options: [.caseInsensitive]
-        ) {
-            let ns = s as NSString
-            let out = NSMutableString(string: s)
-            for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)).reversed() {
-                var value = ns.substring(with: m.range(at: 2))
-                if let first = value.first, first == "\"" || first == "'" {
-                    value = String(value.dropFirst().dropLast())
-                }
-                let attr = ns.substring(with: m.range(at: 1)).lowercased()
-                if !isSafeURL(value, allowDataImages: attr == "src") {
-                    out.replaceCharacters(in: m.range, with: "\(attr)=\"#\"")
-                }
+        let ns = s as NSString
+        let out = NSMutableString(string: s)
+        for m in urlAttributeRegex.matches(in: s, range: NSRange(location: 0, length: ns.length)).reversed() {
+            var value = ns.substring(with: m.range(at: 2))
+            if let first = value.first, first == "\"" || first == "'" {
+                value = String(value.dropFirst().dropLast())
             }
-            s = out as String
+            let attr = ns.substring(with: m.range(at: 1)).lowercased()
+            if !isSafeURL(value, allowDataImages: attr == "src") {
+                out.replaceCharacters(in: m.range, with: "\(attr)=\"#\"")
+            }
         }
-
-        return s
+        return out as String
     }
 
     static func htmlEscape(_ s: String) -> String {
@@ -569,20 +497,13 @@ private struct HTMLVisitor: MarkupVisitor {
 
     // MARK: Block-level
 
-    mutating func visitDocument(_ document: Document) -> String {
-        defaultVisit(document)
-    }
-
     mutating func visitHeading(_ heading: Heading) -> String {
         let level = max(1, min(6, heading.level))
         return "<h\(level)>\(defaultVisit(heading))</h\(level)>\n"
     }
 
     mutating func visitParagraph(_ paragraph: Paragraph) -> String {
-        // Paragraphs containing only an image render as a block-level
-        // figure for nicer typography. Otherwise wrap in <p>.
-        let inner = defaultVisit(paragraph)
-        return "<p>\(inner)</p>\n"
+        "<p>\(defaultVisit(paragraph))</p>\n"
     }
 
     mutating func visitBlockQuote(_ blockQuote: BlockQuote) -> String {
@@ -709,14 +630,9 @@ private struct HTMLVisitor: MarkupVisitor {
         let rawSrc = image.source ?? ""
         let src = MarkdownToHTML.isSafeURL(rawSrc, allowDataImages: true) ? rawSrc : ""
         let safeSrc = MarkdownToHTML.htmlEscape(src)
-        let alt = image.plainText
-        let safeAlt = MarkdownToHTML.htmlEscape(alt)
-        let titleAttr: String = {
-            if let t = image.title, !t.isEmpty {
-                return " title=\"\(MarkdownToHTML.htmlEscape(t))\""
-            }
-            return ""
-        }()
+        let safeAlt = MarkdownToHTML.htmlEscape(image.plainText)
+        let title = image.title ?? ""
+        let titleAttr = title.isEmpty ? "" : " title=\"\(MarkdownToHTML.htmlEscape(title))\""
         return "<img src=\"\(safeSrc)\" alt=\"\(safeAlt)\"\(titleAttr)>"
     }
 
@@ -726,17 +642,5 @@ private struct HTMLVisitor: MarkupVisitor {
 
     mutating func visitSoftBreak(_ softBreak: SoftBreak) -> String {
         " "
-    }
-}
-
-// MARK: - NSColor → CSS hex helper
-
-private extension NSColor {
-    var cssHex: String {
-        guard let s = self.usingColorSpace(.sRGB) else { return "#000000" }
-        let r = Int((s.redComponent * 255).rounded())
-        let g = Int((s.greenComponent * 255).rounded())
-        let b = Int((s.blueComponent * 255).rounded())
-        return String(format: "#%02x%02x%02x", r, g, b)
     }
 }

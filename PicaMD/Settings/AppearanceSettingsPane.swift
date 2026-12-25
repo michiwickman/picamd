@@ -28,10 +28,7 @@ struct AppearanceSettingsPane: View {
             }
 
             Section {
-                Picker("Appearance", selection: Binding(
-                    get: { theme.appearance },
-                    set: { themeStore.setAppearance($0) }
-                )) {
+                Picker("Appearance", selection: themeStore.binding(\.appearance)) {
                     ForEach(AppearanceMode.allCases) { Text($0.displayName).tag($0) }
                 }
                 .pickerStyle(.segmented)
@@ -39,12 +36,15 @@ struct AppearanceSettingsPane: View {
                 LabeledContent("Background") {
                     HStack(spacing: 12) {
                         ForEach(PaletteName.allCases) { name in
-                            PaletteSwatch(palette: name.palette, help: name.displayName,
+                            PaletteSwatch(fill: Color(nsColor: name.palette.bg), help: name.displayName,
                                           isSelected: !theme.useCustomColors && theme.paletteName == name) {
                                 themeStore.setPalette(name)
                             }
                         }
-                        CustomPaletteSwatch(isSelected: theme.useCustomColors) {
+                        // The fifth swatch: own text and background colours.
+                        PaletteSwatch(fill: AngularGradient(
+                            colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red], center: .center),
+                                      help: "Custom", isSelected: theme.useCustomColors) {
                             themeStore.selectCustomColors()
                         }
                     }
@@ -76,10 +76,7 @@ struct AppearanceSettingsPane: View {
             Section {
                 BodyFontPicker()
 
-                Picker("Heading font", selection: Binding(
-                    get: { theme.headingFont },
-                    set: { themeStore.setHeadingFont($0) }
-                )) {
+                Picker("Heading font", selection: themeStore.binding(\.headingFont)) {
                     ForEach(HeadingFontFamily.allCases) { Text($0.displayName).tag($0) }
                 }
                 .pickerStyle(.segmented)
@@ -89,18 +86,12 @@ struct AppearanceSettingsPane: View {
                         Text(EditorTheme.formattedSize(theme.fontBaseSize))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
-                        Stepper("Size", value: Binding(
-                            get: { theme.fontBaseSize },
-                            set: { themeStore.setBaseFontSize($0) }
-                        ), in: 12...18, step: 0.5)
-                        .labelsHidden()
+                        Stepper("Size", value: themeStore.binding(\.fontBaseSize), in: 12...18, step: 0.5)
+                            .labelsHidden()
                     }
                 }
 
-                Picker("Line width", selection: Binding(
-                    get: { theme.lineWidth },
-                    set: { themeStore.setLineWidth($0) }
-                )) {
+                Picker("Line width", selection: themeStore.binding(\.lineWidth)) {
                     ForEach(LineWidth.allCases) { Text($0.displayName).tag($0) }
                 }
             }
@@ -195,9 +186,9 @@ private struct PresetCard: View {
 // MARK: - Swatches
 
 /// A built-in editor palette, shown by its background colour (the real
-/// palette value, not the design board's approximations).
-private struct PaletteSwatch: View {
-    let palette: Palette
+/// palette value, not the design board's approximations), or Custom.
+private struct PaletteSwatch<Fill: ShapeStyle>: View {
+    let fill: Fill
     let help: String
     let isSelected: Bool
     let action: () -> Void
@@ -205,7 +196,7 @@ private struct PaletteSwatch: View {
     var body: some View {
         Button(action: action) {
             Circle()
-                .fill(Color(nsColor: palette.bg))
+                .fill(fill)
                 .overlay { Circle().strokeBorder(Color.primary.opacity(0.2), lineWidth: 0.5) }
                 .frame(width: 22, height: 22)
                 .modifier(SelectionRing(isSelected: isSelected, gap: 2, width: 2))
@@ -213,27 +204,6 @@ private struct PaletteSwatch: View {
         .buttonStyle(.plain)
         .help(help)
         .accessibilityLabel(help)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-/// The fifth swatch: own text and background colours.
-private struct CustomPaletteSwatch: View {
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Circle()
-                .fill(AngularGradient(colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red],
-                                      center: .center))
-                .overlay { Circle().strokeBorder(Color.primary.opacity(0.2), lineWidth: 0.5) }
-                .frame(width: 22, height: 22)
-                .modifier(SelectionRing(isSelected: isSelected, gap: 2, width: 2))
-        }
-        .buttonStyle(.plain)
-        .help("Custom")
-        .accessibilityLabel("Custom")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

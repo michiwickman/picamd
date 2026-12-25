@@ -5,7 +5,7 @@ import AppKit
 /// Colour tokens for one editor surface. Hex values are 1:1 from the
 /// design package's `themes.js`, so the four palettes match the
 /// Claude-Design prototype exactly.
-struct Palette: Equatable, Codable {
+struct Palette: Equatable {
     var bg: NSColor              // canvas background
     var bgTint: NSColor          // chrome / tinted card surface (Tahoe variant)
     var fg: NSColor
@@ -120,7 +120,8 @@ struct Palette: Equatable, Codable {
         if let base, base.bg.toHex() == bg.toHex(), base.fg.toHex() == fg.toHex() {
             return base
         }
-        let probe = Palette.white.with(bg: bg, fg: fg)
+        var probe = Palette.white
+        probe.bg = bg
         let dark = probe.isDark
         let base = base.flatMap { $0.isDark == dark ? $0 : nil }
             ?? (dark ? Palette.darkgrey : Palette.white)
@@ -143,13 +144,6 @@ struct Palette: Equatable, Codable {
             highlight:    base.highlight,
             math:         base.math
         )
-    }
-
-    private func with(bg: NSColor, fg: NSColor) -> Palette {
-        var copy = self
-        copy.bg = bg
-        copy.fg = fg
-        return copy
     }
 }
 
@@ -222,16 +216,13 @@ enum CodeBlockStyle: String, CaseIterable, Identifiable, Codable {
 
 // MARK: - Body / Heading font family
 
-enum BodyFontFamily: String, CaseIterable, Identifiable, Codable {
+enum BodyFontFamily: String, Codable {
     case mono, sans
 
-    var id: String { rawValue }
-    var displayName: String { self == .mono ? "Mono" : "Sans" }
-
-    func font(size: CGFloat, bold: Bool = false) -> NSFont {
+    func font(size: CGFloat) -> NSFont {
         switch self {
-        case .mono: return .monospacedSystemFont(ofSize: size, weight: bold ? .semibold : .regular)
-        case .sans: return .systemFont(ofSize: size, weight: bold ? .semibold : .regular)
+        case .mono: return .monospacedSystemFont(ofSize: size, weight: .regular)
+        case .sans: return .systemFont(ofSize: size)
         }
     }
 }
@@ -575,19 +566,9 @@ extension NSColor {
         if s.hasPrefix("#") { s.removeFirst() }
         var value: UInt64 = 0
         Scanner(string: s).scanHexInt64(&value)
-        let r, g, b, a: CGFloat
-        if s.count == 8 {
-            r = CGFloat((value >> 24) & 0xff) / 255
-            g = CGFloat((value >> 16) & 0xff) / 255
-            b = CGFloat((value >>  8) & 0xff) / 255
-            a = CGFloat( value        & 0xff) / 255
-        } else {
-            r = CGFloat((value >> 16) & 0xff) / 255
-            g = CGFloat((value >>  8) & 0xff) / 255
-            b = CGFloat( value        & 0xff) / 255
-            a = 1.0
-        }
-        self.init(srgbRed: r, green: g, blue: b, alpha: a)
+        if s.count != 8 { value = value << 8 | 0xff }
+        func channel(_ shift: UInt64) -> CGFloat { CGFloat((value >> shift) & 0xff) / 255 }
+        self.init(srgbRed: channel(24), green: channel(16), blue: channel(8), alpha: channel(0))
     }
 }
 
@@ -604,57 +585,6 @@ extension NSColor {
     }
 }
 
-// MARK: - Codable for NSColor (sRGB hex)
-
-extension Palette {
-    private enum CodingKeys: String, CodingKey {
-        case bg, bgTint, fg, fgMuted, rule, ruleStrong, chrome,
-             codeBg, codeInlineBg, codeFg, synKw, accent, highlight, math
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        func col(_ k: CodingKeys) throws -> NSColor {
-            NSColor(hex: try c.decode(String.self, forKey: k))
-        }
-        bg           = try col(.bg)
-        bgTint       = try col(.bgTint)
-        fg           = try col(.fg)
-        fgMuted      = try col(.fgMuted)
-        rule         = try col(.rule)
-        ruleStrong   = try col(.ruleStrong)
-        chrome       = try col(.chrome)
-        codeBg       = try col(.codeBg)
-        codeInlineBg = try col(.codeInlineBg)
-        codeFg       = try col(.codeFg)
-        synKw        = try col(.synKw)
-        accent       = try col(.accent)
-        highlight    = try col(.highlight)
-        math         = try col(.math)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        func put(_ k: CodingKeys, _ color: NSColor) throws {
-            try c.encode(color.toHex(), forKey: k)
-        }
-        try put(.bg, bg)
-        try put(.bgTint, bgTint)
-        try put(.fg, fg)
-        try put(.fgMuted, fgMuted)
-        try put(.rule, rule)
-        try put(.ruleStrong, ruleStrong)
-        try put(.chrome, chrome)
-        try put(.codeBg, codeBg)
-        try put(.codeInlineBg, codeInlineBg)
-        try put(.codeFg, codeFg)
-        try put(.synKw, synKw)
-        try put(.accent, accent)
-        try put(.highlight, highlight)
-        try put(.math, math)
-    }
-}
-
 extension NSColor {
     func toHex() -> String {
         let s = usingColorSpace(.sRGB) ?? self
@@ -668,4 +598,7 @@ extension NSColor {
             return String(format: "#%02x%02x%02x%02x", r, g, b, a)
         }
     }
+
+    /// `#rrggbb` in sRGB, alpha dropped.
+    var opaqueHex: String { String(toHex().prefix(7)) }
 }

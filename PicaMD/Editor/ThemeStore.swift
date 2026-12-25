@@ -82,18 +82,15 @@ final class ThemeStore: ObservableObject {
         }
     }
 
-    /// Convenience setters for the SwiftUI Settings view.
+    /// A Settings control's binding to one theme field.
+    func binding<Value>(_ field: WritableKeyPath<EditorTheme, Value> & Sendable) -> Binding<Value> {
+        Binding(get: { self.theme[keyPath: field] },
+                set: { value in self.update { $0[keyPath: field] = value } })
+    }
+
     func setAccent(_ a: AccentChoice) { update { $0.accent = a } }
-    func setBodyFont(_ f: BodyFontFamily) { update { $0.bodyFont = f } }
-    func setHeadingFont(_ f: HeadingFontFamily) { update { $0.headingFont = f } }
-    func setHeadingScale(_ s: HeadingScale) { update { $0.headingScale = s } }
-    func setCodeStyle(_ c: CodeBlockStyle) { update { $0.codeStyle = c } }
-    func setHeadingRule(_ on: Bool) { update { $0.headingRule = on } }
     func setShowStatusBar(_ on: Bool) { update { $0.showStatusBar = on } }
-    func setBaseFontSize(_ size: CGFloat) { update { $0.fontBaseSize = size } }
     func setAppearance(_ mode: AppearanceMode) { update { $0.appearance = mode } }
-    func setLineWidth(_ width: LineWidth) { update { $0.lineWidth = width } }
-    func setCardLayout(_ on: Bool) { update { $0.cardLayout = on } }
     func setBodyFontSelection(_ selection: BodyFontSelection) {
         update { $0.setBodyFontSelection(selection) }
     }
@@ -119,19 +116,14 @@ final class ThemeStore: ObservableObject {
         }
     }
 
+    // Alpha is dropped: a translucent editor background or text colour has
+    // no meaning here.
     func setCustomTextColor(_ color: NSColor) {
-        update { $0.customTextColor = Self.opaqueHex(color) }
+        update { $0.customTextColor = color.opaqueHex }
     }
 
     func setCustomBackgroundColor(_ color: NSColor) {
-        update { $0.customBackgroundColor = Self.opaqueHex(color) }
-    }
-
-    /// `#rrggbb` in sRGB. Alpha is dropped: a translucent editor
-    /// background or text colour has no meaning here.
-    static func opaqueHex(_ color: NSColor) -> String {
-        let srgb = color.usingColorSpace(.sRGB) ?? color
-        return srgb.withAlphaComponent(1).toHex()
+        update { $0.customBackgroundColor = color.opaqueHex }
     }
 
     /// Reset everything back to the canonical default theme.
