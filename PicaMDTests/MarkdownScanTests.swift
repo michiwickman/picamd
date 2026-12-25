@@ -134,13 +134,13 @@ final class HighlightWriteTests: XCTestCase {
         let view = PicaMDTextView(frame: .zero)
         for text in ["", "\u{FEFF}Gru\u{308}ße\r\n\0a\rb\u{2028}😀\u{FFFF}"] {
             view.string = text
-            XCTAssertTrue(view.nativeText.isIdentical(to: text))
+            XCTAssertTrue(view.nativeDocumentText.isIdentical(to: text))
         }
         let halfPair = NSString(characters: [0x61, 0xD83D, 0x62], length: 3) as String
         view.string = halfPair
-        XCTAssertEqual(Array(view.nativeText.utf16).count, 3)
-        XCTAssertTrue(view.nativeText.isIdentical(to: view.string))
+        XCTAssertEqual(Array(view.nativeDocumentText.utf16).count, 3)
+        XCTAssertTrue(view.nativeDocumentText.isIdentical(to: view.string))
         view.insertText("x", replacementRange: NSRange(location: 0, length: 3))
-        XCTAssertEqual(view.nativeText, "x", "an edit must drop the copy")
+        XCTAssertEqual(view.nativeDocumentText, "x", "an edit must drop the copy")
     }
 }
