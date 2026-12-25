@@ -31,6 +31,7 @@ final class AttributeCanvas: AttributeWriter {
     }
 
     private let storage: NSTextStorage
+    /// Ascending, without overlap.
     private let segments: [Segment]
     /// Single attributes for text outside the segments (the box of a task
     /// far away, the reserved band of a block that starts above the slice).
@@ -42,27 +43,51 @@ final class AttributeCanvas: AttributeWriter {
     /// layout between them stays.
     private static let maximumGap = 500
 
+    /// An attributed string moves all the runs behind the one it inserts,
+    /// so painting a whole document into one costs its length squared.
+    private static let segmentLength = 8000
+
     /// `ranges` are widened to whole paragraphs: paragraph styles apply to
     /// all of a paragraph or none.
     init(_ storage: NSTextStorage, ranges: [NSRange]) {
         self.storage = storage
         let text = storage.mutableString
-        segments = NSRange.union(ranges.map(text.paragraphRange)).filter { $0.length > 0 }.map {
-            Segment(range: $0, text: NSMutableAttributedString(attributedString: storage.attributedSubstring(from: $0)))
+        var segments: [Segment] = []
+        for range in NSRange.union(ranges.map(text.paragraphRange)) {
+            var start = range.location
+            while start < NSMaxRange(range) {
+                let last = min(start + Self.segmentLength, NSMaxRange(range)) - 1
+                let end = NSMaxRange(text.paragraphRange(for: NSRange(location: last, length: 0)))
+                let part = NSRange(location: start, length: end - start)
+                segments.append(Segment(range: part, text: NSMutableAttributedString(
+                    attributedString: storage.attributedSubstring(from: part))))
+                start = end
+            }
         }
+        self.segments = segments
+    }
+
+    /// The segments that `range` touches.
+    private func segments(in range: NSRange) -> ArraySlice<Segment> {
+        var low = 0, high = segments.count
+        while low < high {
+            let middle = (low + high) / 2
+            if NSMaxRange(segments[middle].range) <= range.location { low = middle + 1 } else { high = middle }
+        }
+        return segments[low...].prefix { $0.range.location < NSMaxRange(range) }
     }
 
     // MARK: - Painting, in document offsets
 
     func setAttributes(_ attributes: [NSAttributedString.Key: Any], range: NSRange) {
-        for segment in segments {
+        for segment in segments(in: range) {
             if let local = segment.local(range) { segment.text.setAttributes(attributes, range: local) }
         }
     }
 
     func addAttribute(_ name: NSAttributedString.Key, value: Any, range: NSRange) {
         var rest = range
-        for segment in segments {
+        for segment in segments(in: range) {
             guard let local = segment.local(rest) else { continue }
             segment.text.addAttribute(name, value: value, range: local)
             if rest.location < segment.range.location {
@@ -81,13 +106,13 @@ final class AttributeCanvas: AttributeWriter {
     }
 
     func removeAttribute(_ name: NSAttributedString.Key, range: NSRange) {
-        for segment in segments {
+        for segment in segments(in: range) {
             if let local = segment.local(range) { segment.text.removeAttribute(name, range: local) }
         }
     }
 
     func attribute(_ name: NSAttributedString.Key, at location: Int) -> Any? {
-        for segment in segments where NSLocationInRange(location, segment.range) {
+        if let segment = segments(in: NSRange(location: location, length: 1)).first {
             return segment.text.attribute(name, at: location - segment.range.location, effectiveRange: nil)
         }
         return storage.attribute(name, at: location, effectiveRange: nil)
@@ -97,7 +122,7 @@ final class AttributeCanvas: AttributeWriter {
     /// the caller may repaint while it walks them.
     func runs(of name: NSAttributedString.Key, in range: NSRange) -> [(value: Any?, range: NSRange)] {
         var runs: [(value: Any?, range: NSRange)] = []
-        for segment in segments {
+        for segment in segments(in: range) {
             guard let local = segment.local(range) else { continue }
             segment.text.enumerateAttribute(name, in: local) { value, run, _ in
                 runs.append((value, NSRange(location: run.location + segment.range.location, length: run.length)))

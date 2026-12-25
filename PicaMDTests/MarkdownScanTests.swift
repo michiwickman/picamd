@@ -127,4 +127,20 @@ final class HighlightWriteTests: XCTestCase {
         let touched = try XCTUnwrap(changed.first)
         XCTAssertEqual(changed.reduce(touched, NSUnionRange), NSUnionRange(first, second))
     }
+
+    /// The document binding gets the same text in Swift's own storage;
+    /// what UTF-8 can't hold must not be replaced on the way.
+    func testNativeTextIsTheTextOfTheView() throws {
+        let view = PicaMDTextView(frame: .zero)
+        for text in ["", "\u{FEFF}Gru\u{308}ße\r\n\0a\rb\u{2028}😀\u{FFFF}"] {
+            view.string = text
+            XCTAssertTrue(view.nativeText.isIdentical(to: text))
+        }
+        let halfPair = NSString(characters: [0x61, 0xD83D, 0x62], length: 3) as String
+        view.string = halfPair
+        XCTAssertEqual(Array(view.nativeText.utf16).count, 3)
+        XCTAssertTrue(view.nativeText.isIdentical(to: view.string))
+        view.insertText("x", replacementRange: NSRange(location: 0, length: 3))
+        XCTAssertEqual(view.nativeText, "x", "an edit must drop the copy")
+    }
 }

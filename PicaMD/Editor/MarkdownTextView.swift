@@ -182,7 +182,7 @@ struct MarkdownTextView: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
 
-        if !textView.text.isIdentical(to: text) {
+        if !textView.nativeText.isIdentical(to: text) {
             let selection = textView.selectedRange()
             // A running theme sweep holds ranges into the old text.
             context.coordinator.cancelProgressiveHighlight()
@@ -635,6 +635,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 checkboxManager?.reposition()
                 textMovedSinceLastPass = false
             }
+            blockManager?.visibleTextChanged()
             checkboxManager?.visibleTextChanged()
 
             // Expensive: re-evaluate which math/mermaid blocks should be
@@ -784,7 +785,7 @@ struct MarkdownTextView: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
             textMovedSinceLastPass = true
-            let str = textView.text
+            let str = textView.nativeText
             writeBinding(str, undoManager: textView.undoManager)
             currentTextMirror.withLock { $0 = str }
             scheduleHighlight(delay: EditorTiming.highlightDebounceMs)
@@ -1665,4 +1666,6 @@ struct MarkdownTextView: NSViewRepresentable {
 private extension NSTextView {
     /// The text without a copy per call, where the view can offer that.
     var text: String { (self as? PicaMDTextView)?.documentText ?? string }
+    /// `PicaMDTextView.nativeDocumentText`.
+    var nativeText: String { (self as? PicaMDTextView)?.nativeDocumentText ?? string }
 }

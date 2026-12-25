@@ -184,4 +184,33 @@ final class BlockOverlayManagerTests: XCTestCase {
         XCTAssertEqual(mgr.pooledViewCountForTesting, 0,
                        "removing the block must drop its pooled view")
     }
+
+    /// A document with many tables: only those near the visible text sit
+    /// in the text view, and scrolling to the others puts them in place.
+    func testOnlyTablesNearTheVisibleTextAreInTheView() throws {
+        let doc = (0..<200).map { "Absatz \($0)\n\n| A | B |\n|---|---|\n| \($0) | 2 |\n\n" }.joined()
+        let (scroll, tv) = PicaMDTextView.makeScrollable()
+        scroll.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        scroll.layoutSubtreeIfNeeded()
+        tv.string = doc
+        let mgr = BlockOverlayManager()
+        mgr.textView = tv
+        let blocks = BlockExtractor.extract(from: doc)
+        mgr.update(blocks: blocks, cursorActiveRanges: [])
+        XCTAssertEqual(mgr.pooledViewCountForTesting, 200)
+
+        func attached(_ block: ExtractedBlock) -> Bool {
+            mgr.pooledViewForTesting(matching: block)?.superview === tv
+        }
+        let first = try XCTUnwrap(blocks.first), last = try XCTUnwrap(blocks.last)
+        XCTAssertTrue(attached(first))
+        XCTAssertFalse(attached(last))
+
+        tv.scrollRangeToVisible(last.range)
+        mgr.visibleTextChanged()
+        XCTAssertTrue(attached(last))
+        XCTAssertFalse(attached(first))
+        let view = try XCTUnwrap(mgr.pooledViewForTesting(matching: last))
+        XCTAssertTrue(view.frame.intersects(tv.visibleRect), "\(view.frame) not in \(tv.visibleRect)")
+    }
 }

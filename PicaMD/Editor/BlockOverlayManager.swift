@@ -108,6 +108,14 @@ final class BlockOverlayManager {
     /// for math/mermaid alone.
     private let maxLiveWebViews: Int = 12
 
+    /// Up to this many blocks all sit in the text view. Beyond it only
+    /// those within a few screens of the visible text do: placing a view
+    /// asks for the layout of its text, for every table of the document
+    /// after every edit.
+    static let maximumUnboundedBlocks = 50
+    /// The characters whose blocks are in the text view; nil for all.
+    private var coverage: NSRange?
+
     // MARK: - Identity
 
     /// Compute a stable identity per block, aligned 1:1 with `blocks`.
@@ -285,7 +293,6 @@ final class BlockOverlayManager {
                 }
                 v.autoresizingMask = []
                 entries[id] = Entry(view: v, block: block)
-                textView.addSubview(v)
                 needsPlacing = true
             } else {
                 // Reuse: same identity, possibly shifted range and — for
@@ -323,10 +330,42 @@ final class BlockOverlayManager {
         }
 
         measuredViews.removeAll()
-        if needsPlacing { reposition() }
+        if attachNearbyViews() || needsPlacing { reposition() }
     }
 
-    /// Position all overlay views to match their (current) text ranges.
+    /// Put the blocks near the visible text into the text view and take
+    /// the others out. True when one was added.
+    private func attachNearbyViews() -> Bool {
+        guard let textView else { return false }
+        // Before the first layout nothing is visible, and nothing covered.
+        coverage = entries.count > Self.maximumUnboundedBlocks
+            ? textView.characterRange(screensAround: 3) ?? NSRange(location: 0, length: 0) : nil
+        var added = false
+        for entry in entries.values {
+            // `computeLiveSet` decides about web views, and a table keeps
+            // its place while its cell editor is open.
+            let stays = entry.view is WebViewBlockView
+                || (entry.view is TableBlockView && !entry.view.subviews.isEmpty)
+            let isNear = stays
+                || coverage.map { NSIntersectionRange($0, entry.block.range).length > 0 } ?? true
+            if isNear, entry.view.superview == nil {
+                textView.addSubview(entry.view)
+                added = true
+            } else if !isNear, entry.view.superview != nil {
+                entry.view.removeFromSuperview()
+            }
+        }
+        return added
+    }
+
+    /// The text was scrolled: blocks that came near it need their place.
+    func visibleTextChanged() {
+        guard let coverage, let visible = textView?.characterRange(screensAround: 0),
+              NSIntersectionRange(visible, coverage).length < visible.length else { return }
+        if attachNearbyViews() { reposition() }
+    }
+
+    /// Position the overlay views to match their (current) text ranges.
     func reposition() {
         guard let textView = textView,
               let layoutManager = textView.layoutManager,
@@ -335,7 +374,7 @@ final class BlockOverlayManager {
         let storageLength = textView.textStorage?.length ?? 0
         // Same width the heights were measured at — see `resolvedContentWidth()`.
         guard let width = resolvedContentWidth() else { return }
-        for (_, entry) in entries {
+        for (_, entry) in entries where entry.view.superview != nil {
             let r = entry.block.range
             guard r.location + r.length <= storageLength else {
                 entry.view.isHidden = true

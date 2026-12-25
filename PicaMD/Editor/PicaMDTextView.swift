@@ -45,11 +45,29 @@ final class PicaMDTextView: NSTextView {
         return text
     }
 
+    /// `documentText` in Swift's own storage, for the document binding.
+    /// SwiftUI compares the strings in its views on every update, and `==`
+    /// on a string from the text storage decodes it character by
+    /// character; on this one it compares memory. Text with half a
+    /// surrogate pair has no such form and stays as it is.
+    var nativeDocumentText: String {
+        if let nativeSnapshot { return nativeSnapshot }
+        let text = documentText
+        let utf8 = (text as NSString).data(using: String.Encoding.utf8.rawValue, allowLossyConversion: false)
+        let native = utf8.map { String(decoding: $0, as: UTF8.self) } ?? text
+        nativeSnapshot = native
+        return native
+    }
+
     private var snapshot: String?
+    private var nativeSnapshot: String?
     private var observesEdits = false
 
     @objc private func storageWillProcessEditing(_ note: Notification) {
-        if textStorage?.editedMask.contains(.editedCharacters) ?? true { snapshot = nil }
+        if textStorage?.editedMask.contains(.editedCharacters) ?? true {
+            snapshot = nil
+            nativeSnapshot = nil
+        }
     }
 
     // MARK: - Find-bar match highlighting
