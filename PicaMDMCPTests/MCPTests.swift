@@ -401,6 +401,52 @@ final class ToolImplementationTests: XCTestCase {
                        "the line the edit did not touch keeps its bytes")
     }
 
+    /// A line that starts with a combining mark or a variation selector:
+    /// Foundation's non-literal search does not see the "\r\n" in front of
+    /// it as one, so the "\r" stayed in the text and the write added a
+    /// second one, on a line the edit never touched.
+    func testEditKeepsACRLFInFrontOfACombiningMark() throws {
+        for mark in ["\u{301}", "\u{FE0F}"] {
+            try Data("a\r\n\(mark)b\r\nc\r\n".utf8).write(to: URL(fileURLWithPath: tempPath))
+            _ = try DocumentTools.replaceLines().invoke([
+                "path": tempPath as Any, "start": 3, "end": 3, "text": "C\r\n\(mark)D",
+            ])
+            XCTAssertEqual(try bytes(), Array("a\r\n\(mark)b\r\nC\r\n\(mark)D\r\n".utf8))
+        }
+    }
+
+    /// An atomic write to a link's own path replaced the link with a
+    /// regular file and left the document it points to unchanged.
+    func testEditThroughASymlinkReachesTheDocument() throws {
+        let path = try XCTUnwrap(tempPath)
+        try Data("one\n".utf8).write(to: URL(fileURLWithPath: path))
+        let link = (path as NSString).deletingLastPathComponent + "/link-\(UUID().uuidString).md"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path)
+        defer { try? FileManager.default.removeItem(atPath: link) }
+        _ = try DocumentTools.appendText().invoke(["path": link, "text": "two"])
+        XCTAssertEqual(try bytes(), Array("one\n\ntwo\n".utf8))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link), path)
+    }
+
+    /// Finder tags and comments are extended attributes; the write dropped
+    /// them all. Saving in PicaMD keeps them.
+    func testEditKeepsExtendedAttributesAndPermissions() throws {
+        let path = try XCTUnwrap(tempPath)
+        try Data("one\n".utf8).write(to: URL(fileURLWithPath: path))
+        let name = "com.apple.metadata:_kMDItemUserTags"
+        let tags = try PropertyListSerialization.data(fromPropertyList: ["Rot\n6"], format: .binary, options: 0)
+        XCTAssertEqual(tags.withUnsafeBytes { setxattr(path, name, $0.baseAddress, tags.count, 0, 0) }, 0)
+        XCTAssertEqual(chmod(path, 0o640), 0)
+        _ = try DocumentTools.appendText().invoke(["path": path, "text": "two"])
+        XCTAssertEqual(try bytes(), Array("one\n\ntwo\n".utf8))
+        var kept = Data(count: tags.count)
+        XCTAssertEqual(kept.withUnsafeMutableBytes { getxattr(path, name, $0.baseAddress, tags.count, 0, 0) },
+                       tags.count, "the Finder tags are gone")
+        XCTAssertEqual(kept, tags)
+        let mode = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o640)
+    }
+
     /// A client that sends CRLF: its trailing line break is the terminator,
     /// not an extra empty line.
     func testReplaceLinesTreatsATrailingCRLFAsTheTerminator() throws {

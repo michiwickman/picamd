@@ -297,7 +297,7 @@ enum DocumentTools {
                 // client would leave a "\r" in every line, and Swift's
                 // `hasSuffix("\n")` is false for "\r\n" (one Character),
                 // so its terminator became an extra empty line.
-                let input = newText.replacingOccurrences(of: "\r\n", with: "\n")
+                let input = replacingLiterally("\r\n", with: "\n", in: newText)
                 let body = input.hasSuffix("\n") ? String(input.dropLast()) : input
                 let replacementLines = body.components(separatedBy: "\n")
                 lines.replaceSubrange(lo..<hi, with: replacementLines)
@@ -332,7 +332,7 @@ enum DocumentTools {
             invoke: { args in
                 let path = try requirePath(from: args)
                 guard let raw = args["text"] as? String else { throw MCPError("appendText: `text` required") }
-                let text = raw.replacingOccurrences(of: "\r\n", with: "\n")
+                let text = replacingLiterally("\r\n", with: "\n", in: raw)
                 let file = try readFileText(path)
                 let source = file.text
                 // Counted on scalars: `hasSuffix("\n")` is false for a file
@@ -417,8 +417,16 @@ func readFileText(_ path: String) throws -> FileText {
     let crlfCount = ns.components(separatedBy: "\r\n").count - 1
     let lfCount = ns.components(separatedBy: "\n").count - 1
     let crlf = crlfCount > 0 && crlfCount == lfCount
-    let text = crlf ? decoded.text.replacingOccurrences(of: "\r\n", with: "\n") : decoded.text
+    let text = crlf ? replacingLiterally("\r\n", with: "\n", in: decoded.text) : decoded.text
     return FileText(text: text, encoding: decoded.encoding, crlf: crlf)
+}
+
+/// Compared code unit by code unit. Foundation's default search skips a
+/// line break that is followed by a combining mark or variation selector.
+private func replacingLiterally(_ target: String, with replacement: String, in text: String) -> String {
+    let ns = text as NSString
+    return ns.replacingOccurrences(of: target, with: replacement, options: .literal,
+                                   range: NSRange(location: 0, length: ns.length))
 }
 
 /// Line breaks at the end of `text`, a "\r\n" counting as one.
@@ -447,21 +455,31 @@ func writeFileText(_ text: String, as original: FileText, to path: String) throw
     // edit spliced in, and the edit is normalised by the tool. Normalising
     // "\r\n" again here took a CR out of every "\r\r\n" the read had
     // left in place, on lines the edit never touched.
-    var body = text
-    if original.crlf {
-        let ns = body as NSString
-        body = ns.replacingOccurrences(of: "\n", with: "\r\n", options: .literal,
-                                       range: NSRange(location: 0, length: ns.length))
-    }
+    let body = original.crlf ? replacingLiterally("\n", with: "\r\n", in: text) : text
     let (data, written) = original.encoding.encode(body)
     guard written == original.encoding else {
         throw MCPError("could not write \(path): the file is in \(original.encoding.displayName), which can't store some characters of this edit. Make the edit in PicaMD instead.")
     }
     do {
-        try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+        try replaceContents(ofFileAt: path, with: data)
     } catch {
         throw MCPError("could not write \(path): \(error.localizedDescription)")
     }
+}
+
+/// Atomic, like `Data.write(options: .atomic)`, but on the document itself:
+/// that call puts a regular file in the place of a symbolic link, and the
+/// new file has none of the old one's extended attributes (Finder tags,
+/// comments). `replaceItemAt` carries them over, as saving in PicaMD does.
+private func replaceContents(ofFileAt path: String, with data: Data) throws {
+    let target = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+    let fm = FileManager.default
+    let directory = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                               appropriateFor: target, create: true)
+    defer { try? fm.removeItem(at: directory) }
+    let replacement = directory.appendingPathComponent(target.lastPathComponent)
+    try data.write(to: replacement)
+    _ = try fm.replaceItemAt(target, withItemAt: replacement)
 }
 
 // MARK: - Heading parsing (lightweight, sidecar-local)
