@@ -119,7 +119,27 @@ targets:
           fi
         outputFiles:
           - "$(TARGET_BUILD_DIR)/$(WRAPPER_NAME)/Contents/Resources/picamd-mcp"
+      - name: Drop Sparkle's XPC services
+        # They install updates for sandboxed apps only. PicaMD isn't
+        # sandboxed and doesn't enable them (no SUEnable…Service key in
+        # Info.plist), so they were 0.4 MB of dead weight. Signed again,
+        # because the framework's seal covers them.
+        script: |
+          set -e
+          FRAMEWORK="${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/Sparkle.framework"
+          if [ -d "$FRAMEWORK/Versions/B/XPCServices" ]; then
+              ASIDE="$(mktemp -d "${TARGET_TEMP_DIR}/sparkle-xpc.XXXXXX")"
+              mv "$FRAMEWORK/XPCServices" "$ASIDE/link"
+              mv "$FRAMEWORK/Versions/B/XPCServices" "$ASIDE/XPCServices"
+              codesign --force --preserve-metadata=identifier,entitlements,flags \
+                  --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$FRAMEWORK"
+          fi
+        basedOnDependencyAnalysis: false
     settings:
+      configs:
+        Release:
+          # Nothing links against the app; its symbol table was 0.2 MB.
+          OTHER_LDFLAGS: "$(inherited) -Wl,-no_exported_symbols"
       base:
         PRODUCT_NAME: PicaMD
         PRODUCT_BUNDLE_IDENTIFIER: de.michaelwittmann.PicaMD
@@ -153,6 +173,10 @@ targets:
       - package: swift-markdown
         product: Markdown
     settings:
+      configs:
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: "-Osize"
+          OTHER_LDFLAGS: "$(inherited) -Wl,-no_exported_symbols"
       base:
         PRODUCT_NAME: PicaMDQuickLook
         PRODUCT_BUNDLE_IDENTIFIER: de.michaelwittmann.PicaMD.QuickLook
@@ -177,6 +201,10 @@ targets:
       # stored.
       - path: PicaMD/Editor/TextFileEncoding.swift
     settings:
+      configs:
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: "-Osize"
+          OTHER_LDFLAGS: "$(inherited) -Wl,-no_exported_symbols"
       base:
         PRODUCT_NAME: picamd-mcp
         PRODUCT_BUNDLE_IDENTIFIER: de.michaelwittmann.PicaMD.mcp
