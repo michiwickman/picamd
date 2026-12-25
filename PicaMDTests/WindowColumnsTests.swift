@@ -47,6 +47,7 @@ final class WindowColumnsTests: XCTestCase {
     /// squeezing the editor. At the static maxima the content stopped
     /// shrinking at 1060 pt and overflowed the narrower window.
     func testNarrowingTheWindowShrinksWideColumns() throws {
+        try skipIfDisplaySleeps()
         let window = try openWindow(width: 1100)
         defer { hosted?.close() }
         try openInspector(in: window)
@@ -57,6 +58,7 @@ final class WindowColumnsTests: XCTestCase {
 
     /// The same in one jump (a window tiled to half a screen).
     func testJumpingToTheMinimumWidthShrinksWideColumns() throws {
+        try skipIfDisplaySleeps()
         let window = try openWindow(width: 1100)
         defer { hosted?.close() }
         try openInspector(in: window)
@@ -69,6 +71,7 @@ final class WindowColumnsTests: XCTestCase {
     }
 
     func testNarrowingTheWindowWithDefaultColumns() throws {
+        try skipIfDisplaySleeps()
         let window = try openWindow(width: 1100)
         defer { hosted?.close() }
         try openInspector(in: window)
@@ -111,6 +114,13 @@ final class WindowColumnsTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// While the display sleeps, the columns of a narrowed window keep
+    /// their old widths, and these tests failed on every overnight run.
+    private func skipIfDisplaySleeps() throws {
+        try XCTSkipIf(CGDisplayIsAsleep(CGMainDisplayID()) != 0,
+                      "the display is asleep: columns don't follow a narrowed window")
+    }
 
     /// Both dividers dragged outward as far as they go.
     private func widenColumns(in window: NSWindow) throws {

@@ -9,11 +9,20 @@ is [SemVer](https://semver.org/).
 ### Changed
 
 - The default Anthropic model is Claude Sonnet 5.6.
+- Opening, typing and scrolling take far less work, most of all in long
+  documents, which also need much less memory.
+- The app is 0.5 MB smaller.
 
 ### Fixed
 
 - GPT-5 and later models reached through a proxy or gateway on the OpenAI
   entry are no longer limited to 2048 output tokens.
+- A file in an 8-bit encoding is saved as UTF-8, with the usual note, when
+  its bytes would otherwise open as different text.
+- The MCP helper keeps symlinks, Finder tags, permissions and line endings
+  of the files it edits.
+- Formulas in the title of an HTML export, and selecting the text of a
+  table cell that contains emoji.
 
 ## [0.10.0] — 2026-10-21
 
