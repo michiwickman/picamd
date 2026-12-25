@@ -21,12 +21,17 @@ INSTALL_TO_APPLICATIONS="${INSTALL:-1}"   # set INSTALL=0 to skip the cp
 echo "==> Generating Xcode project"
 xcodegen generate
 
-echo "==> Building Release (Xcode-DerivedData, no custom path)"
+# Same build number as release.sh. With the checked-in "1", Sparkle takes the
+# published release for newer and replaces this build with it.
+BUILD_NUMBER="$(git rev-list --count HEAD)"
+
+echo "==> Building Release $BUILD_NUMBER (Xcode-DerivedData, no custom path)"
 xcodebuild \
     -project PicaMD.xcodeproj \
     -scheme PicaMD \
     -configuration Release \
     -destination 'platform=macOS' \
+    CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
     build | tail -3
 
 # Locate the just-built .app — `xcodebuild -showBuildSettings` is the
