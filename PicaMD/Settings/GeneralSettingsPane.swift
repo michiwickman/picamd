@@ -42,7 +42,7 @@ struct GeneralSettingsPane: View {
     /// Selects keybindings.json in Finder, or opens its folder when the
     /// user hasn't created the file yet (it is optional).
     private func revealKeybindings() {
-        guard let url = KeybindingLoader.configURL else { return }
+        let url = KeybindingLoader.configURL
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: url.path) {
             NSWorkspace.shared.activateFileViewerSelecting([url])

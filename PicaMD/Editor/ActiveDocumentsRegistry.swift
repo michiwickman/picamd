@@ -48,14 +48,9 @@ final class ActiveDocumentsRegistry {
     /// first, and an async write may never run.
     func reset(synchronously: Bool) {
         entries.removeAll()
-        if synchronously {
-            // Through the same serial queue, so an async write still
-            // pending can't land afterwards with the old list.
-            let url = Self.registryFileURL
-            queue.sync { Self.write([], to: url) }
-        } else {
-            persist()
-        }
+        persist()
+        // The queue is serial: this waits for the write just queued.
+        if synchronously { queue.sync {} }
     }
 
     // MARK: - API
@@ -75,16 +70,11 @@ final class ActiveDocumentsRegistry {
         }
     }
 
-    /// All currently-registered documents, sorted by openedAt
-    /// descending so the most-recently opened comes first.
-    func snapshot() -> [Entry] {
-        entries.values.sorted { $0.openedAt > $1.openedAt }
-    }
-
     // MARK: - Persistence
 
     private func persist() {
-        let snapshot = self.snapshot()
+        // Most recently opened first.
+        let snapshot = entries.values.sorted { $0.openedAt > $1.openedAt }
         // Capture the URL on the main actor, BEFORE hopping queues —
         // `Self.registryFileURL` is implicitly `@MainActor`-isolated
         // (Swift 6 strict concurrency) so reading it from inside the

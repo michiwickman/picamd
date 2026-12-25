@@ -81,19 +81,11 @@ enum PandocBridge {
         return URL(fileURLWithPath: path)
     }
 
-    enum Format {
-        case pdf
-        case docx
-        case epub
+    enum Format: String {
+        case pdf, docx, epub
 
-        var pandocFlag: String {
-            switch self {
-            case .pdf:  return "pdf"
-            case .docx: return "docx"
-            case .epub: return "epub"
-            }
-        }
-        var fileExtension: String { pandocFlag }
+        /// Pandoc's name for the format is also the file extension.
+        var fileExtension: String { rawValue }
         var displayName: String {
             switch self {
             case .pdf:  return "PDF"
@@ -145,7 +137,7 @@ enum PandocBridge {
         process.environment = toolEnvironment()
         var args: [String] = [
             "--from", "gfm+tex_math_dollars+pipe_tables+task_lists+strikeout",
-            "--to", format.pandocFlag,
+            "--to", format.rawValue,
             "-o", outputURL.path,
             "--standalone"
         ]
@@ -192,9 +184,7 @@ enum PandocBridge {
 
         // Feed the source to pandoc's stdin in one go.
         do {
-            if let data = source.data(using: .utf8) {
-                try stdinPipe.fileHandleForWriting.write(contentsOf: data)
-            }
+            try stdinPipe.fileHandleForWriting.write(contentsOf: Data(source.utf8))
             try stdinPipe.fileHandleForWriting.close()
         } catch {
             NSLog("PicaMD: pandoc stdin write failed: \(error)")

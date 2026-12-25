@@ -79,22 +79,6 @@ enum SpotlightIndexer {
         }
     }
 
-    /// Remove the index entry for a document the user moved to trash
-    /// or whose URL no longer matters. Currently unused — orphan
-    /// entries are harmless because Spotlight won't return results
-    /// for a file the system has already noticed is gone — but kept
-    /// for future cleanup hooks.
-    static func remove(url: URL) {
-        guard isEnabled else { return }
-        CSSearchableIndex.default().deleteSearchableItems(
-            withIdentifiers: [url.absoluteString]
-        ) { error in
-            if let error = error {
-                NSLog("PicaMD: spotlight remove failed for \(url.lastPathComponent): \(error)")
-            }
-        }
-    }
-
     // MARK: - Helpers
 
     private static func previewText(from source: String,

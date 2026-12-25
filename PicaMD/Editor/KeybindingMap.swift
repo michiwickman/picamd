@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// User-customisable mapping from key combos to editor actions.
 ///
@@ -121,22 +122,38 @@ struct KeyCombo: Equatable {
         guard let last = parts.last, !last.isEmpty else { return nil }
         // The last token is the *key*, not a modifier. Reject input
         // like `"cmd"` that's just a modifier name with no key.
-        let modifierNames: Set<String> = [
-            "cmd", "command", "shift", "option", "opt", "alt", "ctrl", "control"
-        ]
-        if modifierNames.contains(last) { return nil }
+        guard modifier(named: last) == nil else { return nil }
         var mods: NSEvent.ModifierFlags = []
         for token in parts.dropLast() {
-            switch token {
-            case "cmd", "command":     mods.insert(.command)
-            case "shift":              mods.insert(.shift)
-            case "option", "opt", "alt": mods.insert(.option)
-            case "ctrl", "control":    mods.insert(.control)
-            default: return nil
-            }
+            guard let modifier = modifier(named: token) else { return nil }
+            mods.insert(modifier)
         }
         return KeyCombo(key: last, modifiers: mods)
     }
+
+    private static func modifier(named name: String) -> NSEvent.ModifierFlags? {
+        switch name {
+        case "cmd", "command":       return .command
+        case "shift":                return .shift
+        case "option", "opt", "alt": return .option
+        case "ctrl", "control":      return .control
+        default:                     return nil
+        }
+    }
+
+    /// The keys written as a word: what a menu shows for them, the key
+    /// codes that produce them (Return and the keypad's Enter), and
+    /// SwiftUI's name for them.
+    static let namedKeys: [String: (symbol: String, keyCodes: [UInt16], equivalent: KeyEquivalent)] = [
+        "up":     ("↑", [0x7E], .upArrow),
+        "down":   ("↓", [0x7D], .downArrow),
+        "left":   ("←", [0x7B], .leftArrow),
+        "right":  ("→", [0x7C], .rightArrow),
+        "escape": ("⎋", [0x35], .escape),
+        "return": ("↩", [0x24, 0x4C], .return),
+        "tab":    ("⇥", [0x30], .tab),
+        "space":  ("Space", [0x31], .space),
+    ]
 
     /// The combo as a menu shows it: modifiers in Apple's order
     /// (⌃⌥⇧⌘), then the key (`⌥⌘↑`, `⇧⌘D`).
@@ -146,18 +163,7 @@ struct KeyCombo: Equatable {
         if modifiers.contains(.option) { out += "⌥" }
         if modifiers.contains(.shift) { out += "⇧" }
         if modifiers.contains(.command) { out += "⌘" }
-        switch key {
-        case "up": out += "↑"
-        case "down": out += "↓"
-        case "left": out += "←"
-        case "right": out += "→"
-        case "escape": out += "⎋"
-        case "return": out += "↩"
-        case "tab": out += "⇥"
-        case "space": out += "Space"
-        default: out += key.uppercased()
-        }
-        return out
+        return out + (Self.namedKeys[key]?.symbol ?? key.uppercased())
     }
 
     /// The modifier keys shortcuts are built from.
@@ -176,22 +182,10 @@ struct KeyCombo: Equatable {
         let wantedMods = modifiers.intersection(Self.relevantModifiers)
         guard eventMods == wantedMods else { return false }
 
-        // Named keys: arrow / escape / return / tab / space — match by keyCode.
-        switch key {
-        case "up":     return event.keyCode == 0x7E
-        case "down":   return event.keyCode == 0x7D
-        case "left":   return event.keyCode == 0x7B
-        case "right":  return event.keyCode == 0x7C
-        case "escape": return event.keyCode == 0x35
-        case "return": return event.keyCode == 0x24 || event.keyCode == 0x4C
-        case "tab":    return event.keyCode == 0x30
-        case "space":  return event.keyCode == 0x31
-        default:
-            // Single-character keys: compare against
-            // charactersIgnoringModifiers so cmd+shift+d still reports "d".
-            let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
-            return chars == key
-        }
+        if let named = Self.namedKeys[key] { return named.keyCodes.contains(event.keyCode) }
+        // Single-character keys: compare against
+        // charactersIgnoringModifiers so cmd+shift+d still reports "d".
+        return (event.charactersIgnoringModifiers ?? "").lowercased() == key
     }
 }
 
@@ -199,24 +193,22 @@ struct KeyCombo: Equatable {
 struct KeybindingMap: Equatable {
     private let table: [KeybindingAction: KeyCombo]
 
-    static let `default`: KeybindingMap = {
-        KeybindingMap(table: [
-            .headingParagraph: KeyCombo(key: "0",   modifiers: .command),
-            .headingH1:        KeyCombo(key: "1",   modifiers: .command),
-            .headingH2:        KeyCombo(key: "2",   modifiers: .command),
-            .headingH3:        KeyCombo(key: "3",   modifiers: .command),
-            .headingH4:        KeyCombo(key: "4",   modifiers: .command),
-            .headingH5:        KeyCombo(key: "5",   modifiers: .command),
-            .headingH6:        KeyCombo(key: "6",   modifiers: .command),
-            .moveLineUp:       KeyCombo(key: "up",  modifiers: [.command, .option]),
-            .moveLineDown:     KeyCombo(key: "down", modifiers: [.command, .option]),
-            .duplicateLine:    KeyCombo(key: "d",   modifiers: [.command, .shift]),
-            .selectLine:       KeyCombo(key: "l",   modifiers: .command),
-            .bold:             KeyCombo(key: "b",   modifiers: .command),
-            .italic:           KeyCombo(key: "i",   modifiers: .command),
-            .link:             KeyCombo(key: "k",   modifiers: .command),
-        ])
-    }()
+    static let `default` = KeybindingMap(table: [
+        .headingParagraph: KeyCombo(key: "0",   modifiers: .command),
+        .headingH1:        KeyCombo(key: "1",   modifiers: .command),
+        .headingH2:        KeyCombo(key: "2",   modifiers: .command),
+        .headingH3:        KeyCombo(key: "3",   modifiers: .command),
+        .headingH4:        KeyCombo(key: "4",   modifiers: .command),
+        .headingH5:        KeyCombo(key: "5",   modifiers: .command),
+        .headingH6:        KeyCombo(key: "6",   modifiers: .command),
+        .moveLineUp:       KeyCombo(key: "up",  modifiers: [.command, .option]),
+        .moveLineDown:     KeyCombo(key: "down", modifiers: [.command, .option]),
+        .duplicateLine:    KeyCombo(key: "d",   modifiers: [.command, .shift]),
+        .selectLine:       KeyCombo(key: "l",   modifiers: .command),
+        .bold:             KeyCombo(key: "b",   modifiers: .command),
+        .italic:           KeyCombo(key: "i",   modifiers: .command),
+        .link:             KeyCombo(key: "k",   modifiers: .command),
+    ])
 
     init(table: [KeybindingAction: KeyCombo]) {
         self.table = table
@@ -259,7 +251,7 @@ enum KeybindingLoader {
     /// `~/Library/Application Support/PicaMD/keybindings.json`; in the
     /// test host a file that doesn't exist, so tests see the default
     /// bindings whatever the user has customised.
-    static let configURL: URL? = AppEnvironment.applicationSupportDirectory
+    static let configURL = AppEnvironment.applicationSupportDirectory
         .appendingPathComponent("keybindings.json")
 
     /// Read the JSON file (if present and well-formed) and return a
@@ -267,10 +259,8 @@ enum KeybindingLoader {
     /// kind of failure — missing file, JSON parse error, IO error —
     /// so a typo in keybindings.json never breaks the editor.
     static func load() -> KeybindingMap {
-        guard let url = configURL,
-              FileManager.default.fileExists(atPath: url.path) else {
-            return .default
-        }
+        let url = configURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return .default }
         do {
             let data = try Data(contentsOf: url)
             let json = try JSONSerialization.jsonObject(with: data) as? [String: String]

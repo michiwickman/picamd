@@ -19,19 +19,9 @@ enum MarkdownAssets {
     /// `./assets/` folder. If a file with the same name already exists,
     /// a numeric suffix (`-2`, `-3`, ...) is appended.
     static func copyImage(from sourceURL: URL, nextTo documentURL: URL?) throws -> SavedImage? {
-        guard let documentURL = documentURL else { return nil }
-        let assetsDir = documentURL.deletingLastPathComponent().appendingPathComponent("assets")
-        try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
-
-        let baseName = sourceURL.deletingPathExtension().lastPathComponent
-        let ext = sourceURL.pathExtension
-        let dest = uniqueDestination(in: assetsDir, baseName: safeFileName(baseName), ext: ext)
-        try FileManager.default.copyItem(at: sourceURL, to: dest)
-        return SavedImage(
-            absoluteURL: dest,
-            markdownPath: "./assets/\(dest.lastPathComponent)",
-            altText: baseName
-        )
+        let name = sourceURL.deletingPathExtension().lastPathComponent
+        return try save(baseName: safeFileName(name), ext: sourceURL.pathExtension, altText: name,
+                        nextTo: documentURL) { try FileManager.default.copyItem(at: sourceURL, to: $0) }
     }
 
     /// Save raw image data (PNG / TIFF / JPEG) into the document's
@@ -39,34 +29,25 @@ enum MarkdownAssets {
     static func saveImageData(_ data: Data,
                                kind: ImageKind,
                                nextTo documentURL: URL?) throws -> SavedImage? {
-        guard let documentURL = documentURL else { return nil }
-        let assetsDir = documentURL.deletingLastPathComponent().appendingPathComponent("assets")
-        try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
-
-        let timestamp = ISO8601DateFormatter.compactString(from: Date())
-        let baseName: String
-        switch kind {
-        case .screenshot: baseName = "Screenshot-\(timestamp)"
-        case .pasted:     baseName = "Pasted-\(timestamp)"
-        }
-        let dest = uniqueDestination(in: assetsDir, baseName: baseName, ext: kind.fileExtension)
-        try data.write(to: dest)
-        return SavedImage(
-            absoluteURL: dest,
-            markdownPath: "./assets/\(dest.lastPathComponent)",
-            altText: baseName
-        )
+        let name = "\(kind.rawValue)-\(ISO8601DateFormatter.compactString(from: Date()))"
+        return try save(baseName: name, ext: "png", altText: name, nextTo: documentURL) { try data.write(to: $0) }
     }
 
-    enum ImageKind {
-        case screenshot
-        case pasted
+    enum ImageKind: String {
+        case screenshot = "Screenshot"
+        case pasted = "Pasted"
+    }
 
-        var fileExtension: String {
-            switch self {
-            case .screenshot, .pasted: return "png"
-            }
-        }
+    /// Creates the assets folder and has `write` put the file there under
+    /// a free name. Nil for an untitled document, which has no folder.
+    private static func save(baseName: String, ext: String, altText: String, nextTo documentURL: URL?,
+                             write: (URL) throws -> Void) throws -> SavedImage? {
+        guard let documentURL else { return nil }
+        let assetsDir = documentURL.deletingLastPathComponent().appendingPathComponent("assets")
+        try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+        let dest = uniqueDestination(in: assetsDir, baseName: baseName, ext: ext)
+        try write(dest)
+        return SavedImage(absoluteURL: dest, markdownPath: "./assets/\(dest.lastPathComponent)", altText: altText)
     }
 
     /// Build a Markdown image-syntax string for a saved image.

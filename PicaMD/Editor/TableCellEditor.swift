@@ -69,11 +69,6 @@ final class TableCellEditor: NSObject, NSTextFieldDelegate {
         if isOpen, openCell.map({ $0.row != row || $0.col != col }) ?? false {
             commit()
         }
-        host = view
-        openCell = (row, col)
-        expectedOld = cell.text
-        targetRange = cell.contentRange
-
         let colors = TableColors(palette: view.palette)
         field.font = font
         field.textColor = colors.text
@@ -84,21 +79,11 @@ final class TableCellEditor: NSObject, NSTextFieldDelegate {
         field.layer?.borderWidth = 1.5
         field.layer?.borderColor = ThemeStore.currentAccent.cgColor
         field.layer?.cornerRadius = 2
-        field.setAccessibilityLabel(Self.accessibilityLabel(row: row, col: col))
-        field.stringValue = cell.text
-        committedInput = cell.text
         field.delegate = self
-        field.frame = rect.insetBy(dx: 2, dy: 2)
-
-        if field.superview !== view {
-            field.removeFromSuperview()
-            view.addSubview(field)
-        }
-        view.window?.makeFirstResponder(field)
+        reopen(in: view, cell: cell, row: row, col: col, rect: rect)
         // The field editor's caret defaults to the control text colour of the
         // window's appearance, which need not match the editor palette.
         (field.currentEditor() as? NSTextView)?.insertionPointColor = colors.text
-        field.currentEditor()?.selectedRange = NSRange(location: 0, length: field.stringValue.count)
     }
 
     /// Re-point an already-open editor at a new cell (Tab navigation) without
@@ -212,25 +197,21 @@ final class TableCellEditor: NSObject, NSTextFieldDelegate {
         switch commandSelector {
         case #selector(NSResponder.insertNewline(_:)):
             close(commitFirst: true)
-            return true
         case #selector(NSResponder.cancelOperation(_:)):
             cancel()
-            return true
-        case #selector(NSResponder.insertTab(_:)):
-            if commit() { onMove?(0, 1) } else { close(commitFirst: false) }
-            return true
-        case #selector(NSResponder.insertBacktab(_:)):
-            if commit() { onMove?(0, -1) } else { close(commitFirst: false) }
-            return true
-        case #selector(NSResponder.moveUp(_:)):
-            if commit() { onMove?(-1, 0) } else { close(commitFirst: false) }
-            return true
-        case #selector(NSResponder.moveDown(_:)):
-            if commit() { onMove?(1, 0) } else { close(commitFirst: false) }
-            return true
+        case #selector(NSResponder.insertTab(_:)): move(0, 1)
+        case #selector(NSResponder.insertBacktab(_:)): move(0, -1)
+        case #selector(NSResponder.moveUp(_:)): move(-1, 0)
+        case #selector(NSResponder.moveDown(_:)): move(1, 0)
         default:
             return false
         }
+        return true
+    }
+
+    /// Commit, then edit the neighbouring cell; a refused commit closes.
+    private func move(_ rowDelta: Int, _ colDelta: Int) {
+        if commit() { onMove?(rowDelta, colDelta) } else { close(commitFirst: false) }
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {

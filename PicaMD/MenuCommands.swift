@@ -37,16 +37,9 @@ extension KeyCombo {
     /// show (a keybindings.json typo like `cmd+f13`).
     var keyboardShortcut: KeyboardShortcut? {
         let equivalent: KeyEquivalent
-        switch key {
-        case "up": equivalent = .upArrow
-        case "down": equivalent = .downArrow
-        case "left": equivalent = .leftArrow
-        case "right": equivalent = .rightArrow
-        case "escape": equivalent = .escape
-        case "return": equivalent = .return
-        case "tab": equivalent = .tab
-        case "space": equivalent = .space
-        default:
+        if let named = Self.namedKeys[key] {
+            equivalent = named.equivalent
+        } else {
             guard key.count == 1, let character = key.first else { return nil }
             equivalent = KeyEquivalent(character)
         }

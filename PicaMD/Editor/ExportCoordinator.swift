@@ -60,16 +60,9 @@ enum ExportCoordinator {
                                            format: PandocBridge.Format) {
         let suggested = "\(baseName(for: documentURL)).\(format.fileExtension)"
         let resourceDirectory = documentURL?.deletingLastPathComponent()
-        let allowedTypes: [UTType] = {
-            switch format {
-            case .pdf:  return [.pdf]
-            case .docx: return [UTType(filenameExtension: "docx") ?? .data]
-            case .epub: return [UTType(filenameExtension: "epub") ?? .data]
-            }
-        }()
         runSavePanel(
             suggestedFilename: suggested,
-            allowedTypes: allowedTypes,
+            allowedTypes: [UTType(filenameExtension: format.fileExtension) ?? .data],
             tag: format.displayName,
             directory: resourceDirectory
         ) { url in

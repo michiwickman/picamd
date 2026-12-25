@@ -22,7 +22,6 @@ final class FileWatcher {
     }
 
     private var source: DispatchSourceFileSystemObject?
-    private var fileDescriptor: CInt = -1
     private var watchedURL: URL?
     /// Lock-protected so `noteSelfWrite()` can be `nonisolated` and run
     /// SYNCHRONOUSLY from whatever thread posts `documentWillWrite` (the
@@ -85,7 +84,6 @@ final class FileWatcher {
         src.resume()
 
         self.source = src
-        self.fileDescriptor = fd
         self.watchedURL = url
     }
 
@@ -113,7 +111,6 @@ final class FileWatcher {
     func stop() {
         source?.cancel()
         source = nil
-        fileDescriptor = -1
         watchedURL = nil
     }
 
