@@ -90,7 +90,7 @@ final class EditorBenchmarks: XCTestCase {
         var result: [String: Any] = ["doc": name]
         /// Per-repeat cost of `body`, including the debounced passes it
         /// sets off; `sync` is the time `body` itself holds the main thread.
-        func measure(_ key: String, repeats: Int, settle: TimeInterval, _ body: (Int) -> Void) {
+        func measure(_ key: String, _ repeats: Int, _ settle: TimeInterval, _ body: (Int) -> Void) {
             var sync: [Double] = []
             let start = Usage.now()
             for i in 0..<repeats {
@@ -112,7 +112,25 @@ final class EditorBenchmarks: XCTestCase {
         result["open_Minstr"] = Double(opened.instructions - before.instructions) / 1e6
         result["open_MB"] = (Double(opened.footprint) - Double(before.footprint)) / 1_048_576
 
-        let tv = hosted.textView
+        // The locals must not keep the closed window's views alive.
+        try autoreleasepool { try edit(hosted.textView, measure: measure) }
+        let edited = Usage.now()
+        result["edited_MB"] = (Double(edited.footprint) - Double(before.footprint)) / 1_048_576
+        weak var textView: PicaMDTextView?
+        textView = hosted.textView
+        autoreleasepool { hosted.close() }
+        hosted = nil
+        HostedDocument.spin(2.0)
+        result["released"] = textView == nil ? 1 : 0
+        let closed = Usage.now()
+        result["closed_MB"] = (Double(closed.footprint) - Double(before.footprint)) / 1_048_576
+        result["peak_MB"] = Double(closed.peak) / 1_048_576
+
+        try append(result)
+    }
+
+    private func edit(_ tv: PicaMDTextView,
+                      measure: (String, Int, TimeInterval, (Int) -> Void) -> Void) throws {
         let clip = try XCTUnwrap(tv.enclosingScrollView?.contentView)
         let middle = (tv.string as NSString).range(of: "Der zweite Satz",
             options: [], range: NSRange(location: tv.textStorage!.length / 2, length: tv.textStorage!.length / 2))
@@ -120,31 +138,25 @@ final class EditorBenchmarks: XCTestCase {
         tv.scrollRangeToVisible(tv.selectedRange())
         HostedDocument.spin(1.0)
 
-        measure("idle", repeats: 5, settle: 0.1) { _ in }
-        measure("type", repeats: 20, settle: 0.1) { i in
+        measure("idle", 5, 0.1) { _ in }
+        measure("type", 20, 0.1) { i in
             tv.insertText(i % 6 == 5 ? " " : "ä", replacementRange: NSRange(location: NSNotFound, length: 0))
         }
         HostedDocument.spin(0.5)
-        measure("burst", repeats: 60, settle: 0.004) { _ in
+        measure("burst", 60, 0.004) { _ in
             tv.insertText("e", replacementRange: NSRange(location: NSNotFound, length: 0))
         }
         HostedDocument.spin(0.5)
-        measure("caret", repeats: 20, settle: 0.05) { _ in tv.moveRight(nil) }
+        measure("caret", 20, 0.05) { _ in tv.moveRight(nil) }
         HostedDocument.spin(0.3)
-        measure("scroll", repeats: 60, settle: 0.008) { _ in
+        measure("scroll", 60, 0.008) { _ in
             clip.scroll(to: NSPoint(x: 0, y: clip.bounds.origin.y + 60))
             tv.enclosingScrollView?.reflectScrolledClipView(clip)
         }
         HostedDocument.spin(0.5)
-        let edited = Usage.now()
-        result["edited_MB"] = (Double(edited.footprint) - Double(before.footprint)) / 1_048_576
-        autoreleasepool { hosted.close() }
-        hosted = nil
-        HostedDocument.spin(1.0)
-        let closed = Usage.now()
-        result["closed_MB"] = (Double(closed.footprint) - Double(before.footprint)) / 1_048_576
-        result["peak_MB"] = Double(closed.peak) / 1_048_576
+    }
 
+    private func append(_ result: [String: Any]) throws {
         var line = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
         line.append(0x0A)
         if let handle = try? FileHandle(forWritingTo: output) {
