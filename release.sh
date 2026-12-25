@@ -89,15 +89,23 @@ BUILT_APP="$(
 if [ "$NOTARIZE" = "1" ]; then
     : "${DEVELOPER_ID_APPLICATION:?Set DEVELOPER_ID_APPLICATION to the keychain identity name (e.g. 'Developer ID Application: …')}"
     echo "==> Signing with Developer ID: $DEVELOPER_ID_APPLICATION"
-    /usr/bin/codesign --force --deep --options runtime --timestamp \
-        --sign "$DEVELOPER_ID_APPLICATION" \
-        "$BUILT_APP"
+    SIGN=(/usr/bin/codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APPLICATION")
 else
     echo "==> Ad-hoc signing (no Developer ID)"
-    /usr/bin/codesign --force --deep --sign - "$BUILT_APP"
+    SIGN=(/usr/bin/codesign --force --sign -)
 fi
 
+"${SIGN[@]}" --deep "$BUILT_APP"
+# `--deep` drops the entitlements of nested code, and without its sandbox
+# entitlement macOS silently ignores the Quick Look extension. Sign it
+# again with them, then the app, whose seal covers the extension.
+QUICKLOOK="$BUILT_APP/Contents/PlugIns/PicaMDQuickLook.appex"
+"${SIGN[@]}" --entitlements PicaMDQuickLook/PicaMDQuickLook.entitlements "$QUICKLOOK"
+"${SIGN[@]}" "$BUILT_APP"
+
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$BUILT_APP"
+[[ "$(/usr/bin/codesign -d --entitlements - "$QUICKLOOK" 2>/dev/null)" == *com.apple.security.app-sandbox* ]] \
+    || { echo "The Quick Look extension lost its sandbox entitlement"; exit 1; }
 
 # ----------------------------------------------------------- package
 

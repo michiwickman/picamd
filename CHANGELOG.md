@@ -21,8 +21,8 @@ is [SemVer](https://semver.org/).
   its bytes would otherwise open as different text.
 - The MCP helper keeps symlinks, Finder tags, permissions and line endings
   of the files it edits.
-- `build.sh` keeps the sandbox entitlement of the Quick Look extension;
-  without it macOS ignored the extension.
+- Quick Look previews work again: signing dropped the sandbox entitlement
+  of the extension, and macOS ignored it.
 - Formulas in the title of an HTML export, and selecting the text of a
   table cell that contains emoji.
 
