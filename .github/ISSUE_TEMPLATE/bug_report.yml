@@ -47,7 +47,7 @@ body:
     attributes:
       label: PicaMD version
       description: From the `About PicaMD` menu item.
-      placeholder: "0.10.0"
+      placeholder: "0.11.0"
     validations:
       required: true
 

@@ -30,6 +30,10 @@
         <string>$(PRODUCT_MODULE_NAME).PreviewProvider</string>
         <key>NSExtensionAttributes</key>
         <dict>
+            <!-- PreviewProvider is a QLPreviewProvider. Without this key macOS
+                 expects a view controller and the extension aborts. -->
+            <key>QLIsDataBasedPreview</key>
+            <true/>
             <key>QLSupportedContentTypes</key>
             <array>
                 <string>net.daringfireball.markdown</string>

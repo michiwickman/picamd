@@ -34,6 +34,8 @@ NOTARIZE="${NOTARIZE_API_KEY_ID:+1}"
 if [ -n "$VERSION" ]; then
     echo "==> Bumping MARKETING_VERSION to $VERSION in project.yml"
     /usr/bin/sed -i '' "s/MARKETING_VERSION: \".*\"/MARKETING_VERSION: \"$VERSION\"/" project.yml
+    # The version the MCP helper reports.
+    /usr/bin/sed -i '' "s/\"version\": \".*\"/\"version\": \"$VERSION\"/" PicaMDMCP/MCPServer.swift
 fi
 
 VERSION="$(awk -F'"' '/MARKETING_VERSION:/ {print $2; exit}' project.yml)"

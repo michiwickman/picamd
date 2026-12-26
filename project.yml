@@ -44,7 +44,7 @@ settings:
     # GitHub Actions workflow rewrite this in-place to match the git
     # tag they're building from. Local builds use whatever's checked
     # in.
-    MARKETING_VERSION: "0.10.0"
+    MARKETING_VERSION: "0.11.0"
     CURRENT_PROJECT_VERSION: "1"
     GENERATE_INFOPLIST_FILE: NO
     INFOPLIST_FILE: PicaMD/Info.plist

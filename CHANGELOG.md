@@ -6,25 +6,41 @@ is [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-26
+
+Less memory and far less work in long documents, and Quick Look previews
+that work. Requires macOS 27 on Apple silicon.
+
 ### Changed
 
+- **Long documents need much less memory.** With a 1 MB document open,
+  PicaMD uses 258 MB instead of 591 MB; with 100 kB, 109 MB instead of
+  133 MB. A short note stays at about 90 MB.
+- **Typing in long documents takes about a tenth of the work:** 314
+  instead of 3,156 million instructions per character at 100 kB, 881
+  instead of 10,100 million at 1 MB. Only what changed is restyled.
+- **Scrolling** no longer repositions every table and checkbox: 0.15 ms
+  instead of 52 ms per step on the main thread in a 1 MB document.
+- **Opening** a 1 MB document takes about a quarter of the work.
+- The app is 0.4 MB smaller (8.4 MB on disk).
 - The default Anthropic model is Claude Sonnet 5.6.
-- Opening, typing and scrolling take far less work, most of all in long
-  documents, which also need much less memory.
-- The app is 0.5 MB smaller.
 
 ### Fixed
 
+- **Quick Look previews work.** Press Space on a Markdown file in Finder.
+  The extension was missing a key macOS needs and lost its sandbox
+  entitlement when the app was signed. It does not need a Developer ID,
+  as earlier notes said.
 - GPT-5 and later models reached through a proxy or gateway on the OpenAI
   entry are no longer limited to 2048 output tokens.
 - A file in an 8-bit encoding is saved as UTF-8, with the usual note, when
   its bytes would otherwise open as different text.
 - The MCP helper keeps symlinks, Finder tags, permissions and line endings
-  of the files it edits.
-- Quick Look previews work again: signing dropped the sandbox entitlement
-  of the extension, and macOS ignored it.
+  of the files it edits, and reports the app's version.
 - Formulas in the title of an HTML export, and selecting the text of a
   table cell that contains emoji.
+- A local build carries the commit count as its build number. With build 1
+  the updater replaced it with the older published release.
 
 ## [0.10.0] — 2026-10-21
 
@@ -598,6 +614,7 @@ First public release.
 - Streaming AI responses (incremental insertion) is planned
   but not in 0.8.0.
 
-[Unreleased]: https://github.com/michiwickman/picamd/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/michiwickman/picamd/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/michiwickman/picamd/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/michiwickman/picamd/compare/v0.8.0-alpha...v0.10.0
 [0.8.0-alpha]: https://github.com/michiwickman/picamd/releases/tag/v0.8.0-alpha
