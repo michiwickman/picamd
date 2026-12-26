@@ -6,7 +6,7 @@ Open a `.md` file and it reads like a finished document. Put the cursor
 on a line and that line turns back into Markdown; move on and it renders
 again. Your files stay plain text wherever you keep them. No library, no
 vault, no account. Built with AppKit, not a web view: the app takes
-8.4 MB on disk and about 90 MB of memory with a normal note open.
+8.5 MB on disk and about 90 MB of memory with a normal note open.
 
 ## Features
 
@@ -68,7 +68,7 @@ These are off until you turn them on, and stay out of the way otherwise.
 
 | | 0.10.0 | 0.11.0 |
 |---|---:|---:|
-| App on disk | 8.8 MB | 8.4 MB |
+| App on disk | 8.8 MB | 8.5 MB |
 | Memory, 4 kB note open | 91 MB | 89 MB |
 | Memory, 100 kB document open | 133 MB | 109 MB |
 | Memory, 1 MB document open | 591 MB | 258 MB |

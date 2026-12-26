@@ -22,7 +22,7 @@ that work. Requires macOS 27 on Apple silicon.
 - **Scrolling** no longer repositions every table and checkbox: 0.15 ms
   instead of 52 ms per step on the main thread in a 1 MB document.
 - **Opening** a 1 MB document takes about a quarter of the work.
-- The app is 0.4 MB smaller (8.4 MB on disk).
+- The app is 0.4 MB smaller (8.5 MB on disk).
 - The default Anthropic model is Claude Sonnet 5.6.
 
 ### Fixed

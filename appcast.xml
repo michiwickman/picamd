@@ -27,6 +27,35 @@
     <language>en</language>
 
     <item>
+      <title>PicaMD 0.11.0</title>
+      <link>https://github.com/michiwickman/picamd/releases/tag/v0.11.0</link>
+      <sparkle:version>44</sparkle:version>
+      <sparkle:shortVersionString>0.11.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
+      <pubDate>Sat, 26 Dec 2026 10:55:38 +0000</pubDate>
+      <description><![CDATA[
+        <h2>Lighter in long documents, and Quick Look works</h2>
+        <p>
+          With a 1 MB document open, PicaMD uses 258 MB of memory
+          instead of 591 MB. Typing in long documents takes about a
+          tenth of the work, and scrolling and opening are lighter too.
+        </p>
+        <p>
+          Press Space on a Markdown file in Finder for a rendered
+          preview. The MCP helper keeps symlinks, Finder tags and line
+          endings, and GPT-5 and later models behind a proxy are no
+          longer cut off at 2048 tokens.
+        </p>
+        <p>Requires macOS 27 on Apple silicon.</p>
+      ]]></description>
+      <enclosure
+        url="https://github.com/michiwickman/picamd/releases/download/v0.11.0/PicaMD-0.11.0.zip"
+        sparkle:edSignature="3k4dfsVwJfeKrF8zLs+O/i2fRlqJF1g/ijvHePEpRLYaJBgvZeftv3jtoUa54sRLUp58eoUs6kFmWrPBUeXdDw=="
+        length="4499966"
+        type="application/octet-stream" />
+    </item>
+
+    <item>
       <title>PicaMD 0.10.0</title>
       <link>https://github.com/michiwickman/picamd/releases/tag/v0.10.0</link>
       <sparkle:version>17</sparkle:version>
